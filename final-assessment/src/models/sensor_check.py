@@ -1,0 +1,182 @@
+"""Проверка правдоподобия датчика температуры по расхождению с прогнозом модели.
+
+Идея: модель предсказывает, что должен показывать датчик. Если показание
+устойчиво отличается от прогноза больше чем на порог, датчик считается
+подозрительным. Расхождение сглаживается, чтобы короткие броски не вызывали
+ложных срабатываний.
+
+Здесь же лежит внесение искусственных неисправностей: настоящих отказов
+в датасете нет, поэтому качество проверки оценивается на внесенных.
+"""
+
+from __future__ import annotations
+
+from typing import Sequence
+
+import numpy as np
+
+from src.features.build import ewma_alpha, ewma_batch
+
+FAULT_KINDS: tuple[str, ...] = ("offset", "stuck", "drift")
+FAULT_TITLES = {
+    "offset": "смещение",
+    "stuck": "залипание",
+    "drift": "дрейф",
+}
+
+# Постоянная времени сглаживания расхождения, секунды.
+RESIDUAL_TAU_S = 30.0
+
+
+def inject_fault(
+    values: Sequence[float],
+    t_s: Sequence[float],
+    kind: str,
+    start_s: float,
+    magnitude: float = 0.0,
+) -> np.ndarray:
+    """Возвращает показания датчика с неисправностью, начиная с момента start_s.
+
+    offset - к показанию прибавляется magnitude градусов
+    stuck  - показание замирает на значении в момент start_s
+    drift  - показание уходит со скоростью magnitude градусов в минуту
+    """
+    values = np.asarray(values, dtype=float)
+    t_s = np.asarray(t_s, dtype=float)
+    faulty = values.copy()
+    active = t_s >= start_s
+    if not active.any():
+        return faulty
+
+    if kind == "offset":
+        faulty[active] += magnitude
+    elif kind == "stuck":
+        faulty[active] = values[active][0]
+    elif kind == "drift":
+        faulty[active] += magnitude * (t_s[active] - start_s) / 60.0
+    else:
+        raise ValueError(f"Неизвестный вид неисправности: {kind}")
+    return faulty
+
+
+def smooth_residual(
+    residual: Sequence[float], t_s: Sequence[float], tau_s: float = RESIDUAL_TAU_S
+) -> np.ndarray:
+    """Сглаженное расхождение между показанием и прогнозом."""
+    residual = np.asarray(residual, dtype=float).reshape(-1, 1)
+    return ewma_batch(residual, np.asarray(t_s, dtype=float), (tau_s,))[:, 0, 0]
+
+
+def detect(
+    measured: Sequence[float],
+    predicted: Sequence[float],
+    t_s: Sequence[float],
+    threshold: float,
+    tau_s: float = RESIDUAL_TAU_S,
+) -> np.ndarray:
+    """Признак неисправности для каждого отсчета одной сессии."""
+    residual = np.asarray(measured, dtype=float) - np.asarray(predicted, dtype=float)
+    return np.abs(smooth_residual(residual, t_s, tau_s)) > threshold
+
+
+def window_peaks(
+    measured: Sequence[float],
+    predicted: Sequence[float],
+    t_s: Sequence[float],
+    window_s: float,
+    tau_s: float = RESIDUAL_TAU_S,
+) -> np.ndarray:
+    """Наибольшее сглаженное расхождение в каждом окне длиной window_s.
+
+    Сглаживание в каждом окне начинается заново, как при новом подключении
+    диагностического оборудования. Неполное окно в конце сессии отбрасывается.
+    """
+    residual = np.asarray(measured, dtype=float) - np.asarray(predicted, dtype=float)
+    t_s = np.asarray(t_s, dtype=float)
+    index = np.floor((t_s - t_s[0]) / window_s).astype(int)
+    peaks = []
+    for window in np.unique(index):
+        mask = index == window
+        if t_s[mask][-1] - t_s[mask][0] < 0.9 * window_s:
+            continue
+        smoothed = smooth_residual(residual[mask], t_s[mask], tau_s)
+        peaks.append(float(np.abs(smoothed).max()))
+    return np.asarray(peaks)
+
+
+def calibrate_threshold(clean_peaks: Sequence[float], false_alarm_rate: float = 0.05) -> float:
+    """Порог, при котором на исправном датчике срабатывает заданная доля окон."""
+    return float(np.quantile(np.asarray(clean_peaks, dtype=float), 1.0 - false_alarm_rate))
+
+
+class SensorCheck:
+    """Потоковая проверка одного датчика: по одному отсчету за раз."""
+
+    def __init__(self, threshold: float, tau_s: float = RESIDUAL_TAU_S) -> None:
+        self.threshold = float(threshold)
+        self.tau_s = float(tau_s)
+        self._smoothed: float | None = None
+        self._last_t: float | None = None
+
+    def update(self, measured: float, predicted: float, t_s: float) -> dict[str, float | bool]:
+        """Принимает показание и прогноз, возвращает расхождение и признак неисправности."""
+        residual = float(measured) - float(predicted)
+        if self._smoothed is None:
+            self._smoothed = residual
+        else:
+            dt = max(float(t_s) - float(self._last_t), 0.0)
+            self._smoothed += float(ewma_alpha(dt, self.tau_s)) * (residual - self._smoothed)
+        self._last_t = float(t_s)
+        return {
+            "residual": residual,
+            "smoothed": self._smoothed,
+            "alarm": abs(self._smoothed) > self.threshold,
+        }
+
+
+def evaluate_detection(
+    measured: Sequence[float],
+    predicted: Sequence[float],
+    t_s: Sequence[float],
+    threshold: float,
+    faults: Sequence[tuple[str, float]],
+    window_s: float = 600.0,
+    lead_s: float = 60.0,
+    tau_s: float = RESIDUAL_TAU_S,
+) -> list[dict]:
+    """Проверяет обнаружение неисправностей на одной сессии.
+
+    Сессия режется на окна длиной window_s. Каждое окно проверяется сначала
+    как есть (исправный датчик), затем с каждой неисправностью из списка
+    faults, внесенной через lead_s секунд после начала окна.
+
+    faults: пары (вид неисправности, величина).
+    Возвращает по одной записи на окно и вариант: вид "clean" для исправного
+    датчика, признак срабатывания и задержку обнаружения в секундах.
+    """
+    measured = np.asarray(measured, dtype=float)
+    predicted = np.asarray(predicted, dtype=float)
+    t_s = np.asarray(t_s, dtype=float)
+    index = np.floor((t_s - t_s[0]) / window_s).astype(int)
+
+    records: list[dict] = []
+    for window in np.unique(index):
+        mask = index == window
+        time = t_s[mask]
+        if time[-1] - time[0] < 0.9 * window_s:
+            continue
+        clean = detect(measured[mask], predicted[mask], time, threshold, tau_s)
+        records.append(
+            {"window": int(window), "kind": "clean", "magnitude": 0.0,
+             "alarm": bool(clean.any()), "delay_s": np.nan}
+        )
+        start = time[0] + lead_s
+        for kind, magnitude in faults:
+            faulty = inject_fault(measured[mask], time, kind, start, magnitude)
+            alarm = detect(faulty, predicted[mask], time, threshold, tau_s) & (time >= start)
+            delay = float(time[alarm][0] - start) if alarm.any() else np.nan
+            records.append(
+                {"window": int(window), "kind": kind, "magnitude": float(magnitude),
+                 "alarm": bool(alarm.any()), "delay_s": delay}
+            )
+    return records

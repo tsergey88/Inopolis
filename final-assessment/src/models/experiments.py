@@ -14,7 +14,7 @@ from scipy import stats
 from sklearn.base import RegressorMixin, clone
 from sklearn.compose import TransformedTargetRegressor
 from sklearn.ensemble import HistGradientBoostingRegressor, RandomForestRegressor
-from sklearn.linear_model import Ridge
+from sklearn.linear_model import LinearRegression, Ridge
 from sklearn.model_selection import GroupKFold, RandomizedSearchCV, cross_val_predict
 from sklearn.neural_network import MLPRegressor
 from sklearn.pipeline import make_pipeline
@@ -45,6 +45,9 @@ def thin(data: pd.DataFrame, every: int = 10) -> pd.DataFrame:
 
 def build_model(name: str, **params: Any) -> RegressorMixin:
     """Создает модель по короткому имени с заданными гиперпараметрами."""
+    if name == "linear":
+        # Обычная линейная регрессия без регуляризации: базовая модель v0.
+        return make_pipeline(StandardScaler(), LinearRegression(**params))
     if name == "ridge":
         return make_pipeline(StandardScaler(), Ridge(**params))
     if name == "rf":

@@ -3,7 +3,7 @@
 PYTHON ?= python
 CSV ?= data/raw/measures_v2.csv
 
-.PHONY: up down download etl test test-unit ddl
+.PHONY: up down download etl train test test-unit ddl
 
 # Запустить сервисы
 up:
@@ -20,6 +20,10 @@ download:
 # Полный ETL: файл -> raw -> cleaned -> enriched -> features
 etl:
 	$(PYTHON) -m src.etl_pipeline --csv $(CSV)
+
+# Обучить и выгрузить финальные модели в папку models
+train:
+	$(PYTHON) -m src.models.train
 
 # Все тесты с измерением покрытия (интеграционным нужен запущенный PostgreSQL)
 test:
