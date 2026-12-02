@@ -17,6 +17,9 @@ data/processed/*
 !data/raw/.gitkeep
 !data/processed/.gitkeep
 
+# Заранее скачанные пакеты для сборки образа без сети
+deployment/wheels/
+
 # Фронтенд
 node_modules/
 frontend/dist/

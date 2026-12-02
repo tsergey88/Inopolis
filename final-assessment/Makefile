@@ -3,11 +3,24 @@
 PYTHON ?= python
 CSV ?= data/raw/measures_v2.csv
 
-.PHONY: up down download etl train test test-unit ddl
+.PHONY: up down demo wheels download etl train test test-unit ddl
 
 # Запустить сервисы
 up:
 	docker compose up -d --wait
+
+# Запустить сервисы вместе с имитатором автомобиля
+demo:
+	docker compose --profile demo up -d --build
+
+# Скачать пакеты для сборки образа без доступа к PyPI из контейнера.
+# ARCH: aarch64 для Apple Silicon, x86_64 для остальных.
+ARCH ?= $(shell uname -m | sed 's/arm64/aarch64/')
+wheels:
+	$(PYTHON) -m pip download -r deployment/requirements-runtime.txt -d deployment/wheels \
+		--only-binary=:all: --python-version 3.13 --implementation cp \
+		--platform manylinux2014_$(ARCH) --platform manylinux_2_17_$(ARCH) \
+		--platform manylinux_2_27_$(ARCH) --platform manylinux_2_28_$(ARCH)
 
 # Остановить сервисы
 down:
