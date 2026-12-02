@@ -102,6 +102,23 @@ def derived_signals(signals: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def derived_from_magnitudes(signals: Mapping[str, Any]) -> dict[str, Any]:
+    """Считает те же физические величины из модулей тока и напряжения.
+
+    Так данные приходят от автомобиля: составляющих по осям d и q в шине CAN
+    нет, есть только модуль тока i_s и модуль напряжения u_s.
+    """
+    speed = signals["motor_speed"]
+    return {
+        "i_s": signals["i_s"],
+        "u_s": signals["u_s"],
+        "i_s_sq": signals["i_s"] ** 2,
+        "speed_abs": np.abs(speed),
+        "speed_sq": (speed / 1000.0) ** 2,
+        "mech_power_kw": signals["torque"] * speed * math.pi / 30000.0,
+    }
+
+
 def ewma_alpha(dt_s: Any, tau_s: Any) -> Any:
     """Коэффициент сглаживания для шага dt_s при постоянной времени tau_s."""
     return 1.0 - np.exp(-np.asarray(dt_s, dtype=float) / np.asarray(tau_s, dtype=float))
@@ -180,12 +197,17 @@ class FeatureState:
     def update(self, sample: Mapping[str, float], t_s: float) -> dict[str, float]:
         """Принимает новый отсчет и возвращает признаки для него.
 
-        sample содержит либо исходные сигналы датасета, либо уже готовые
-        модули тока и напряжения (i_s, u_s и остальные вычисляемые величины).
+        sample содержит одно из трех:
+        - исходные сигналы датасета с составляющими по осям d и q;
+        - сигналы автомобиля: обороты, момент, модули тока и напряжения;
+        - уже готовые вычисляемые величины.
         """
         values = dict(sample)
         if not set(DERIVED_SIGNALS).issubset(values):
-            values.update(derived_signals(values))
+            if "i_d" in values:
+                values.update(derived_signals(values))
+            else:
+                values.update(derived_from_magnitudes(values))
 
         if self._ewma is None:
             # Первый отсчет: историю не знаем, считаем режим установившимся.

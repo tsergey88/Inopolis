@@ -1,0 +1,254 @@
+"""Тесты ядра обслуживания на примере реальной сессии и выгруженных моделях."""
+
+import json
+
+import numpy as np
+import pytest
+
+from src.features.build import FeatureState, derived_from_magnitudes, derived_signals
+from src.models.sensor_check import SensorCheck
+from src.serving.engine import FALLBACK_MODEL, MAIN_MODEL, WARMUP_S, Engine, VehicleState
+from src.serving.state import InferenceService, InMemoryStateStore, RedisStateStore
+from streaming.simulator import Fault, apply_fault, load_sample, to_messages
+
+
+@pytest.fixture(scope="module")
+def engine() -> Engine:
+    return Engine.load()
+
+
+@pytest.fixture(scope="module")
+def messages() -> list[dict]:
+    """Сорок минут реальной сессии, каждый десятый отсчет."""
+    return list(to_messages(load_sample(), "car-1"))[::10]
+
+
+def run(engine: Engine, stream: list[dict]) -> list[dict]:
+    service = InferenceService(engine, InMemoryStateStore())
+    return [service.handle(message) for message in stream]
+
+
+def test_derived_from_magnitudes_matches_dq_formulas():
+    dq = {"i_d": -30.0, "i_q": 40.0, "u_d": 60.0, "u_q": 80.0, "motor_speed": -2000.0, "torque": 55.0}
+    from_dq = derived_signals(dq)
+    from_magnitudes = derived_from_magnitudes(
+        {"i_s": 50.0, "u_s": 100.0, "motor_speed": -2000.0, "torque": 55.0}
+    )
+
+    assert from_magnitudes == pytest.approx(from_dq)
+
+
+def test_feature_state_accepts_vehicle_message(messages):
+    features = FeatureState().update(messages[0], messages[0]["t_s"])
+
+    assert features["i_s_sq"] == pytest.approx(messages[0]["i_s"] ** 2)
+    assert features["speed_abs"] == pytest.approx(abs(messages[0]["motor_speed"]))
+
+
+def test_estimate_is_close_to_measured_rotor_temperature(engine, messages):
+    results = run(engine, messages)
+    error = np.array([abs(r["rotor_estimate"] - r["reference_pm"]) for r in results])
+
+    # Сессия из тестовой выборки: средняя ошибка на ней около 1,6 градуса.
+    assert error.mean() < 3.0
+    assert all(r["model_used"] == MAIN_MODEL for r in results)
+    assert not any(r["sensor_alarm"] for r in results)
+
+
+def test_low_confidence_during_warmup(engine, messages):
+    results = run(engine, messages)
+
+    assert results[0]["low_confidence"]
+    assert results[0]["elapsed_s"] == 0.0
+    late = [r for r in results if r["elapsed_s"] >= WARMUP_S]
+    assert late and not any(r["low_confidence"] for r in late)
+
+
+def test_sensor_fault_switches_to_fallback_model(engine):
+    fault = Fault(sensor="stator_winding", kind="offset", start_s=600.0, magnitude=20.0)
+    stream = list(to_messages(load_sample(), "car-1", fault))[::10]
+
+    results = run(engine, stream)
+    before = [r for r in results if r["t_s"] < 600.0]
+    after = [r for r in results if r["t_s"] > 660.0]
+
+    assert not any(r["sensor_alarm"] for r in before)
+    assert all(r["sensor_alarm"] for r in after)
+    assert all(r["model_used"] == FALLBACK_MODEL for r in after)
+    assert all(r["low_confidence"] for r in after)
+    assert all(r["suspect_sensor"] == "stator_winding" for r in after)
+
+
+def test_fallback_protects_estimate_from_faulty_sensor(engine, messages):
+    """При неисправном датчике резервная модель ошибается меньше, чем ошиблась бы основная."""
+    fault = Fault(sensor="stator_winding", kind="offset", start_s=600.0, magnitude=20.0)
+    faulty = list(to_messages(load_sample(), "car-1", fault))[::10]
+    results = run(engine, faulty)
+    after = [r for r in results if r["t_s"] > 660.0]
+    fallback_error = np.mean([abs(r["rotor_estimate"] - r["reference_pm"]) for r in after])
+
+    assert fallback_error < 15.0
+
+
+def test_time_going_backwards_starts_new_session(engine, messages):
+    service = InferenceService(engine, InMemoryStateStore())
+    for message in messages[:50]:
+        service.handle(message)
+
+    restarted = service.handle(messages[0])
+
+    assert restarted["elapsed_s"] == 0.0
+
+
+def test_vehicles_do_not_share_state(engine, messages):
+    service = InferenceService(engine, InMemoryStateStore())
+    for message in messages[:100]:
+        service.handle(message)
+
+    other = service.handle({**messages[100], "vehicle_id": "car-2"})
+
+    assert other["elapsed_s"] == 0.0
+    assert service.handle(messages[100])["elapsed_s"] > 0.0
+
+
+def test_state_roundtrip_gives_same_answers(engine, messages):
+    """Состояние переживает сохранение в JSON: так оно хранится в Redis."""
+    state = engine.new_state()
+    for message in messages[:60]:
+        _, state = engine.process(state, message)
+
+    restored = VehicleState.from_dict(json.loads(json.dumps(state.to_dict())))
+    expected, _ = engine.process(state, messages[60])
+    actual, _ = engine.process(restored, messages[60])
+
+    assert actual["rotor_estimate"] == pytest.approx(expected["rotor_estimate"])
+    assert actual["sensors"]["stator_tooth"]["residual"] == pytest.approx(
+        expected["sensors"]["stator_tooth"]["residual"]
+    )
+
+
+def test_sensor_check_roundtrip():
+    check = SensorCheck(threshold=2.0, tau_s=30.0)
+    check.update(50.0, 49.0, 0.0)
+
+    restored = SensorCheck.from_dict(check.to_dict())
+
+    assert restored.update(51.0, 49.0, 1.0) == check.update(51.0, 49.0, 1.0)
+
+
+def test_service_reset(engine, messages):
+    service = InferenceService(engine, InMemoryStateStore())
+    service.handle(messages[0])
+
+    assert service.reset("car-1") is True
+    assert service.reset("car-1") is False
+
+
+class FakeRedis:
+    """Минимальная замена клиента Redis для проверки хранилища состояния."""
+
+    def __init__(self) -> None:
+        self.data: dict[str, str] = {}
+        self.ttl: dict[str, int] = {}
+
+    def get(self, key):
+        return self.data.get(key)
+
+    def set(self, key, value, ex=None):
+        self.data[key] = value
+        self.ttl[key] = ex
+
+    def delete(self, key):
+        return 1 if self.data.pop(key, None) is not None else 0
+
+
+def test_redis_state_store_gives_same_answers_as_memory(engine, messages):
+    fake = FakeRedis()
+    in_redis = InferenceService(engine, RedisStateStore(fake, ttl_s=60))
+    in_memory = InferenceService(engine, InMemoryStateStore())
+
+    for message in messages[:80]:
+        expected = in_memory.handle(message)
+        actual = in_redis.handle(message)
+
+    assert actual["rotor_estimate"] == pytest.approx(expected["rotor_estimate"])
+    assert list(fake.data) == ["vehicle_state:car-1"]
+    assert fake.ttl["vehicle_state:car-1"] == 60
+    assert in_redis.reset("car-1") is True
+    assert fake.data == {}
+
+
+def test_fault_validation():
+    with pytest.raises(ValueError, match="Неизвестный датчик"):
+        Fault(sensor="pm", kind="offset", start_s=0.0)
+    with pytest.raises(ValueError, match="Неизвестный вид"):
+        Fault(sensor="stator_yoke", kind="noise", start_s=0.0)
+
+
+def test_apply_fault_changes_only_one_sensor():
+    frame = load_sample()
+    fault = Fault(sensor="stator_yoke", kind="stuck", start_s=300.0)
+
+    faulty = apply_fault(frame, fault)
+
+    assert faulty["stator_yoke"][frame["t_s"] >= 300.0].nunique() == 1
+    np.testing.assert_array_equal(faulty["stator_tooth"], frame["stator_tooth"])
+    assert apply_fault(frame, None) is frame
+
+
+def test_messages_have_vehicle_signals_only():
+    message = next(to_messages(load_sample(), "car-9"))
+
+    assert message["vehicle_id"] == "car-9"
+    assert not {"i_d", "i_q", "u_d", "u_q"} & set(message)
+    assert {"i_s", "u_s", "reference_pm", "t_s"} <= set(message)
+
+
+def test_new_session_id_resets_state(engine, messages):
+    service = InferenceService(engine, InMemoryStateStore())
+    for message in messages[:50]:
+        service.handle({**message, "session_id": "a"})
+
+    # Время продолжает расти, но сессия другая: история начинается заново.
+    restarted = service.handle({**messages[50], "session_id": "b"})
+
+    assert restarted["elapsed_s"] == 0.0
+    assert restarted["session_id"] == "b"
+
+
+def test_repeated_sample_in_session_is_skipped(engine, messages):
+    """Повторная доставка отсчета не меняет состояние и не дает ответа."""
+    service = InferenceService(engine, InMemoryStateStore())
+    for message in messages[:50]:
+        service.handle({**message, "session_id": "a"})
+    expected = service.handle({**messages[50], "session_id": "a"})
+
+    clean = InferenceService(engine, InMemoryStateStore())
+    for message in messages[:50]:
+        clean.handle({**message, "session_id": "a"})
+    assert clean.handle({**messages[49], "session_id": "a"}) is None
+    assert clean.handle({**messages[40], "session_id": "a"}) is None
+    actual = clean.handle({**messages[50], "session_id": "a"})
+
+    assert actual["rotor_estimate"] == pytest.approx(expected["rotor_estimate"])
+
+
+def test_buffered_store_saves_only_on_flush(engine, messages):
+    from src.serving.state import BufferedStateStore
+
+    inner = InMemoryStateStore()
+    buffered = BufferedStateStore(inner)
+    service = InferenceService(engine, buffered)
+
+    service.handle(messages[0])
+    second = service.handle(messages[1])
+    assert second["elapsed_s"] > 0.0          # в пределах пакета состояние видно
+    assert inner.get("car-1") is None         # но в хранилище еще не записано
+
+    buffered.discard()
+    assert service.handle(messages[1])["elapsed_s"] == 0.0   # изменения отброшены
+
+    assert buffered.flush() == 1
+    assert inner.get("car-1") is not None
+    assert buffered.flush() == 0
+    assert buffered.delete("car-1") is True

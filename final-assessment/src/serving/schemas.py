@@ -1,0 +1,68 @@
+"""Формат сообщений: один отсчет сигналов автомобиля и ответ сервиса.
+
+Одна и та же схема проверяет и запросы к API, и сообщения из Kafka.
+Границы значений широкие: их задача отсеять заведомо испорченные данные,
+а не редкие режимы работы.
+"""
+
+from __future__ import annotations
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class Sample(BaseModel):
+    """Один отсчет сигналов, доступных диагностическому оборудованию из шины CAN."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    vehicle_id: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_.:-]+$",
+                            description="Идентификатор автомобиля или диагностической сессии")
+    session_id: str | None = Field(
+        default=None, max_length=64, pattern=r"^[A-Za-z0-9_.:-]+$",
+        description=(
+            "Идентификатор сессии. Новое значение начинает сессию заново. "
+            "Если не задан, новой сессией считается отсчет со временем меньше предыдущего"
+        ),
+    )
+    t_s: float = Field(ge=0, description="Время отсчета в секундах от начала сессии")
+    ambient: float = Field(ge=-60, le=100, description="Температура воздуха, °C")
+    coolant: float = Field(ge=-60, le=160, description="Температура охлаждающей жидкости, °C")
+    motor_speed: float = Field(ge=-25000, le=25000, description="Обороты, об/мин")
+    torque: float = Field(ge=-2000, le=2000, description="Момент, Н·м")
+    i_s: float = Field(ge=0, le=2000, description="Модуль тока, А")
+    u_s: float = Field(ge=0, le=2000, description="Модуль напряжения, В")
+    stator_winding: float = Field(ge=-60, le=300, description="Датчик обмотки статора, °C")
+    stator_tooth: float = Field(ge=-60, le=300, description="Датчик зубца статора, °C")
+    stator_yoke: float = Field(ge=-60, le=300, description="Датчик ярма статора, °C")
+    reference_pm: float | None = Field(
+        default=None, ge=-60, le=300,
+        description="Измеренная температура ротора, если она известна (стенд, имитатор)",
+    )
+
+
+class SensorStatus(BaseModel):
+    """Результат проверки одного датчика статора."""
+
+    measured: float = Field(description="Показание датчика, °C")
+    predicted: float = Field(description="Прогноз показания по остальным сигналам, °C")
+    residual: float = Field(description="Сглаженное расхождение, °C")
+    threshold: float = Field(description="Порог срабатывания, °C")
+    alarm: bool = Field(description="Расхождение превысило порог")
+
+
+class Estimate(BaseModel):
+    """Ответ сервиса на один отсчет."""
+
+    vehicle_id: str
+    session_id: str | None = None
+    t_s: float
+    rotor_estimate: float = Field(description="Оценка температуры ротора, °C")
+    model_used: str = Field(description="Какая модель дала оценку: основная или резервная")
+    low_confidence: bool = Field(
+        description="Оценка менее точна: идет прогрев после подключения или сработала проверка датчика"
+    )
+    elapsed_s: float = Field(description="Время с момента подключения, секунды")
+    sensor_alarm: bool = Field(description="Сработала проверка хотя бы одного датчика статора")
+    suspect_sensor: str | None = Field(description="Датчик с наибольшим расхождением, если проверка сработала")
+    sensors: dict[str, SensorStatus]
+    reference_pm: float | None = None

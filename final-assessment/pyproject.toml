@@ -5,5 +5,5 @@ markers = [
 ]
 
 [tool.coverage.run]
-source = ["src"]
+source = ["src", "api", "streaming"]
 omit = ["src/data/download.py"]

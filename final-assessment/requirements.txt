@@ -19,6 +19,14 @@ onnx==1.23.2
 onnxruntime==1.32.0
 skl2onnx==1.20.0
 
+# API и потоковая обработка
+fastapi==0.165.0
+uvicorn[standard]==0.55.0
+pydantic==2.14.4
+redis==8.2.0
+confluent-kafka==2.16.2
+
 # Тесты
+httpx==0.29.0
 pytest==9.2.0
 pytest-cov==7.1.0

@@ -133,6 +133,23 @@ class SensorCheck:
             "alarm": abs(self._smoothed) > self.threshold,
         }
 
+    def to_dict(self) -> dict[str, float | None]:
+        """Состояние в виде словаря для сохранения."""
+        return {
+            "threshold": self.threshold,
+            "tau_s": self.tau_s,
+            "smoothed": self._smoothed,
+            "last_t": self._last_t,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "SensorCheck":
+        """Восстанавливает состояние из словаря."""
+        check = cls(data["threshold"], data["tau_s"])
+        check._smoothed = data["smoothed"]
+        check._last_t = data["last_t"]
+        return check
+
 
 def evaluate_detection(
     measured: Sequence[float],
