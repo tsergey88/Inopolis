@@ -7,3 +7,5 @@
 **Repo URL:** https://github.com/tsergey88/Inopolis
 
 [Промежуточная аттестация №2](./assessment2/README.md)
+
+[Итоговая аттестация: виртуальный датчик температуры ротора](./final-assessment/README.md)
