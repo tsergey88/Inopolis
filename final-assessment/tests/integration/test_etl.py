@@ -121,3 +121,16 @@ def test_cli_recalculates_layers_without_loading(pipeline, monkeypatch):
 
     features = read_frame(conn, "SELECT count(*) AS n FROM features.motor_features")
     assert features["n"].iloc[0] == counts["features"]
+
+
+def test_load_features_reads_whole_layer(pipeline):
+    """Быстрое чтение слоя признаков дает те же данные, что обычный запрос."""
+    from src.models.dataset import load_features
+
+    conn, counts = pipeline
+    fast = load_features(conn)
+    slow = read_frame(conn, "SELECT * FROM features.motor_features ORDER BY profile_id, step")
+
+    assert len(fast) == counts["features"]
+    assert list(fast.columns) == list(slow.columns)
+    np.testing.assert_allclose(fast[feature_names()], slow[feature_names()], rtol=1e-12)

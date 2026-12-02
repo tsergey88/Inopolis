@@ -8,6 +8,12 @@ psycopg[binary]==3.3.9
 python-dotenv==1.2.4
 kagglehub==1.0.3
 
+# Модели и анализ
+scikit-learn==1.9.1
+scipy==1.18.1
+matplotlib==3.11.2
+jupyter==1.1.1
+
 # Тесты
 pytest==9.2.0
 pytest-cov==7.1.0

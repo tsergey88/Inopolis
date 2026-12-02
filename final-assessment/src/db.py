@@ -53,3 +53,19 @@ def copy_frame(
             while chunk := buffer.read(1 << 20):
                 copy.write(chunk)
     return len(df)
+
+
+def read_table_fast(conn: psycopg.Connection, query: str) -> pd.DataFrame:
+    """Читает большой результат запроса через COPY.
+
+    В несколько раз быстрее read_frame на таблицах в сотни тысяч строк.
+    Запрос подставляется в команду как есть, поэтому передавать сюда можно
+    только текст, собранный в коде, без пользовательского ввода.
+    """
+    buffer = io.BytesIO()
+    with conn.cursor() as cur:
+        with cur.copy(f"COPY ({query}) TO STDOUT WITH (FORMAT csv, HEADER true)") as copy:
+            for chunk in copy:
+                buffer.write(chunk)
+    buffer.seek(0)
+    return pd.read_csv(buffer)
