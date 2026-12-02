@@ -22,6 +22,7 @@ class StateStore(Protocol):
     def get(self, vehicle_id: str) -> VehicleState | None: ...
     def set(self, vehicle_id: str, state: VehicleState) -> None: ...
     def delete(self, vehicle_id: str) -> bool: ...
+    def list_ids(self) -> list[str]: ...
 
 
 class InMemoryStateStore:
@@ -38,6 +39,9 @@ class InMemoryStateStore:
 
     def delete(self, vehicle_id: str) -> bool:
         return self._states.pop(vehicle_id, None) is not None
+
+    def list_ids(self) -> list[str]:
+        return sorted(self._states)
 
 
 class RedisStateStore:
@@ -56,6 +60,12 @@ class RedisStateStore:
 
     def delete(self, vehicle_id: str) -> bool:
         return bool(self._client.delete(STATE_PREFIX + vehicle_id))
+
+    def list_ids(self) -> list[str]:
+        # scan_iter обходит ключи порциями и не блокирует Redis, в отличие от keys.
+        keys = self._client.scan_iter(match=STATE_PREFIX + "*")
+        names = (key.decode() if isinstance(key, bytes) else key for key in keys)
+        return sorted(name[len(STATE_PREFIX):] for name in names)
 
 
 class BufferedStateStore:
@@ -82,6 +92,9 @@ class BufferedStateStore:
     def delete(self, vehicle_id: str) -> bool:
         self._pending.pop(vehicle_id, None)
         return self._inner.delete(vehicle_id)
+
+    def list_ids(self) -> list[str]:
+        return sorted(set(self._inner.list_ids()) | set(self._pending))
 
     def flush(self) -> int:
         """Записывает накопленные состояния в хранилище."""
@@ -115,3 +128,7 @@ class InferenceService:
     def reset(self, vehicle_id: str) -> bool:
         """Забывает автомобиль: следующая сессия начнется с чистого состояния."""
         return self.store.delete(vehicle_id)
+
+    def vehicles(self) -> list[str]:
+        """Автомобили, по которым сервис хранит состояние."""
+        return self.store.list_ids()

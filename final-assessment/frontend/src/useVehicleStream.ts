@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { ConnectionState, Estimate } from "./types";
 
-const API_URL: string = import.meta.env.VITE_API_URL ?? "http://localhost:8000";
+export const API_URL: string = import.meta.env.VITE_API_URL ?? "http://localhost:8000";
 // Сколько последних отсчетов держать на графике.
 const MAX_POINTS = 720;
 // Как часто перерисовывать экран. Сообщения могут приходить десятки раз
@@ -20,7 +20,7 @@ function wsUrl(vehicleId: string): string {
 }
 
 /** Подписка на поток оценок одного автомобиля с автоматическим переподключением. */
-export function useVehicleStream(vehicleId: string): VehicleStream {
+export function useVehicleStream(vehicleId: string | null): VehicleStream {
   const [state, setState] = useState<ConnectionState>("connecting");
   const [points, setPoints] = useState<Estimate[]>([]);
   const buffer = useRef<Estimate[]>([]);
@@ -31,6 +31,10 @@ export function useVehicleStream(vehicleId: string): VehicleStream {
     let stopped = false;
     buffer.current = [];
     setPoints([]);
+    if (vehicleId === null) {
+      setState("closed");
+      return;
+    }
 
     // Последняя известная оценка: чтобы экран не был пустым до первого сообщения.
     fetch(`${API_URL}/vehicles/${encodeURIComponent(vehicleId)}/latest`)

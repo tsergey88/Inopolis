@@ -181,3 +181,14 @@ def test_repeated_sample_with_session_id_gives_conflict(client, messages):
     # Пакетный запрос повторы молча пропускает.
     batch = client.post("/predict/batch", json=[first, second, {**messages[2], "session_id": "run-1"}])
     assert [item["t_s"] for item in batch.json()] == [messages[2]["t_s"]]
+
+
+def test_vehicles_list(client, messages):
+    assert client.get("/vehicles").json() == []
+    client.post("/predict", json={**messages[0], "vehicle_id": "car-b"})
+    client.post("/predict", json=messages[0])
+
+    assert client.get("/vehicles").json() == ["car-1", "car-b"]
+
+    client.delete("/vehicles/car-b")
+    assert client.get("/vehicles").json() == ["car-1"]

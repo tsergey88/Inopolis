@@ -161,6 +161,10 @@ class FakeRedis:
     def delete(self, key):
         return 1 if self.data.pop(key, None) is not None else 0
 
+    def scan_iter(self, match):
+        prefix = match.rstrip("*")
+        return iter([key for key in self.data if key.startswith(prefix)])
+
 
 def test_redis_state_store_gives_same_answers_as_memory(engine, messages):
     fake = FakeRedis()
@@ -173,6 +177,7 @@ def test_redis_state_store_gives_same_answers_as_memory(engine, messages):
 
     assert actual["rotor_estimate"] == pytest.approx(expected["rotor_estimate"])
     assert list(fake.data) == ["vehicle_state:car-1"]
+    assert in_redis.vehicles() == in_memory.vehicles() == ["car-1"]
     assert fake.ttl["vehicle_state:car-1"] == 60
     assert in_redis.reset("car-1") is True
     assert fake.data == {}
@@ -248,7 +253,9 @@ def test_buffered_store_saves_only_on_flush(engine, messages):
     buffered.discard()
     assert service.handle(messages[1])["elapsed_s"] == 0.0   # изменения отброшены
 
+    assert buffered.list_ids() == ["car-1"]   # несохраненные состояния тоже видны
     assert buffered.flush() == 1
     assert inner.get("car-1") is not None
+    assert buffered.list_ids() == ["car-1"]
     assert buffered.flush() == 0
     assert buffered.delete("car-1") is True

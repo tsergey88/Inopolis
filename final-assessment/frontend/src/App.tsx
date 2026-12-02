@@ -1,5 +1,6 @@
 import AppBar from "@mui/material/AppBar";
 import Alert from "@mui/material/Alert";
+import Autocomplete from "@mui/material/Autocomplete";
 import Box from "@mui/material/Box";
 import Chip from "@mui/material/Chip";
 import Container from "@mui/material/Container";
@@ -12,6 +13,7 @@ import { SensorCard } from "./components/SensorCard";
 import { StatCard } from "./components/StatCard";
 import { SENSOR_ORDER, SENSOR_TITLES, type ConnectionState } from "./types";
 import { useVehicleStream } from "./useVehicleStream";
+import { useVehicles } from "./useVehicles";
 
 const CONNECTION: Record<ConnectionState, { label: string; color: "success" | "warning" | "default" }> = {
   open: { label: "Подключено", color: "success" },
@@ -31,8 +33,10 @@ const grid = (columns: string) => ({
 });
 
 export default function App() {
-  const [vehicleId, setVehicleId] = useState("sim-sample");
-  const [draft, setDraft] = useState(vehicleId);
+  const { vehicles, refresh } = useVehicles();
+  const [chosen, setChosen] = useState<string | null>(null);
+  // Пока пользователь ничего не выбрал, показывается первый автомобиль из списка.
+  const vehicleId = chosen ?? vehicles[0] ?? null;
   const { state, points, latest } = useVehicleStream(vehicleId);
 
   const error = latest && latest.reference_pm !== null ? latest.rotor_estimate - latest.reference_pm : null;
@@ -45,26 +49,40 @@ export default function App() {
           <Typography variant="h6" component="h1" sx={{ flexGrow: 1 }}>
             Виртуальный датчик температуры ротора
           </Typography>
-          <TextField
+          {/* Автомобили, от которых сервис получал данные. Список обновляется
+              каждые несколько секунд и при открытии. */}
+          <Autocomplete
             size="small"
-            label="Автомобиль"
-            value={draft}
-            onChange={(event) => setDraft(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Enter" && draft.trim()) setVehicleId(draft.trim());
+            sx={{ width: 240 }}
+            options={vehicles}
+            // Значение всегда задано явно (строка или null): иначе компонент
+            // не покажет автомобиль, выбранный автоматически после загрузки списка.
+            value={vehicleId}
+            onOpen={refresh}
+            onChange={(_, value) => {
+              if (value !== null) setChosen(value);
             }}
-            onBlur={() => draft.trim() && setVehicleId(draft.trim())}
+            clearIcon={null}
+            noOptionsText="Автомобилей пока нет"
+            renderInput={(params) => <TextField {...params} label="Автомобиль" />}
           />
-          <Chip label={CONNECTION[state].label} color={CONNECTION[state].color} variant="outlined" />
+          {vehicleId ? (
+            <Chip label={CONNECTION[state].label} color={CONNECTION[state].color} variant="outlined" />
+          ) : (
+            <Chip label="Автомобиль не выбран" variant="outlined" />
+          )}
         </Toolbar>
       </AppBar>
 
       <Container maxWidth="lg" sx={{ py: 3, display: "grid", gap: 2 }}>
-        {!latest && (
+        {!vehicleId && (
           <Alert severity="info">
-            Данных для автомобиля {vehicleId} пока нет. Запустите имитатор командой{" "}
-            <code>docker compose --profile demo up -d</code>.
+            Сервис еще не получал данных ни от одного автомобиля. Запустите имитатор командой{" "}
+            <code>docker compose --profile demo up -d</code>: автомобиль появится в списке сам.
           </Alert>
+        )}
+        {vehicleId && !latest && (
+          <Alert severity="info">Автомобиль {vehicleId} выбран, новых данных от него пока нет.</Alert>
         )}
         {latest?.sensor_alarm && (
           <Alert severity="error">

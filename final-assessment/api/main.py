@@ -198,6 +198,12 @@ def create_app(service: InferenceService | None = None, redis_url: str | None = 
             remember(result)
         return results
 
+    @app.get("/vehicles", response_model=list[str], summary="Известные автомобили")
+    async def vehicles() -> list[str]:
+        """Идентификаторы автомобилей, от которых сервис получал данные.
+        В список попадают и автомобили, обработанные потоком из Kafka."""
+        return sorted(set(app.state.service.vehicles()) | set(app.state.latest))
+
     @app.get(
         "/vehicles/{vehicle_id}/latest",
         response_model=Estimate,

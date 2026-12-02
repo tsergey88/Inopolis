@@ -79,7 +79,7 @@ docker compose --profile demo run --rm simulator python -m streaming.producer --
     --vehicle demo-fault --fault-sensor stator_winding --fault-kind offset --fault-start 1500 --fault-magnitude 15
 ```
 
-После запуска введите `demo-fault` в поле «Автомобиль».
+После запуска выберите `demo-fault` в списке «Автомобиль». Список содержит автомобили, от которых сервис получал данные, и обновляется сам.
 
 Запуск интерфейса в режиме разработки: `cd frontend && npm install && npm run dev`.
 
@@ -91,6 +91,7 @@ docker compose --profile demo run --rm simulator python -m streaming.producer --
 | GET | `/models` | описание моделей: цель, число признаков, ошибка на тесте, пороги |
 | POST | `/predict` | оценка по одному отсчету |
 | POST | `/predict/batch` | оценка по набору отсчетов, до 2000 за запрос |
+| GET | `/vehicles` | автомобили, от которых сервис получал данные |
 | GET | `/vehicles/{id}/latest` | последняя оценка для автомобиля |
 | DELETE | `/vehicles/{id}` | сбросить предысторию автомобиля |
 | WebSocket | `/ws/{id}` | поток оценок в реальном времени |
@@ -265,7 +266,7 @@ make test-unit   # без внешних сервисов
 make test        # все тесты, нужны запущенные PostgreSQL, Kafka и Redis
 ```
 
-Интеграционные тесты работают в отдельной базе `motor_test` и не трогают загруженный датасет. Сквозной тест потока проверяет путь от producer через Kafka до записи в PostgreSQL и Redis. Если какой-то сервис недоступен, соответствующие тесты пропускаются.
+Интеграционные тесты работают в отдельной базе `motor_test` и не трогают загруженный датасет. Сквозной тест потока проверяет путь от producer через Kafka до записи в PostgreSQL и Redis. Он работает в собственных темах Kafka и в отдельной базе Redis, поэтому не мешает запущенным сервисам. Если какой-то сервис недоступен, соответствующие тесты пропускаются.
 
 ## Состояние работы
 
