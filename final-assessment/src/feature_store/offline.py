@@ -1,0 +1,125 @@
+"""Локальное (offline) хранилище признаков в PostgreSQL.
+
+Путь данных: raw -> cleaned -> enriched -> features (ETL-конвейер проекта),
+затем SQL-функция feature_store.backfill_session переносит ключевые признаки
+в историю хранилища, добавляя оконные признаки и запас до предела изоляции.
+"""
+
+from __future__ import annotations
+
+from typing import Sequence
+
+import pandas as pd
+import psycopg
+
+from src.config import SQL_DIR
+from src.db import read_frame, run_sql_file
+
+# Класс изоляции, относительно которого считается запас. Класс обмотки
+# стендового двигателя в описании датасета не указан. Принят класс 155 (F):
+# это наименьший класс, который выше наибольшей температуры обмотки в данных (141 °C).
+INSULATION_CLASS = 155
+DEFAULT_STEP_S = 10.0
+
+# Описание признаков: имя, описание, единица, источник, входит ли в модель ротора.
+FEATURES: tuple[tuple[str, str, str, str, bool], ...] = (
+    ("coolant", "Температура охлаждающей жидкости", "°C", "сигнал", True),
+    ("ambient", "Температура воздуха", "°C", "сигнал", True),
+    ("coolant_ewma_1200s", "Температура жидкости, среднее за 20 минут", "°C", "слой features", True),
+    ("i_s_sq_ewma_300s", "Квадрат тока, среднее за 5 минут: потери в меди", "А²", "слой features", True),
+    ("i_s_sq_ewma_1200s", "Квадрат тока, среднее за 20 минут", "А²", "слой features", True),
+    ("speed_sq_ewma_1200s", "Квадрат оборотов, среднее за 20 минут: потери в стали", "(тыс. об/мин)²", "слой features", True),
+    ("u_s_ewma_1200s", "Модуль напряжения, среднее за 20 минут", "В", "слой features", True),
+    ("mech_power_kw_ewma_300s", "Механическая мощность, среднее за 5 минут", "кВт", "слой features", True),
+    ("load_avg_300s", "Средняя механическая мощность за последние 5 минут", "кВт", "оконная функция SQL", False),
+    ("winding_rate_c_per_min", "Скорость изменения температуры обмотки за минуту", "°C/мин", "оконная функция SQL", False),
+    ("winding_margin_c", "Запас температуры обмотки до предела класса изоляции", "°C", "справочник с веб-страницы", False),
+)
+FEATURE_NAMES: tuple[str, ...] = tuple(item[0] for item in FEATURES)
+
+
+def entity_id(profile_id: int) -> str:
+    """Имя сущности хранилища для сессии записи."""
+    return f"session-{profile_id}"
+
+
+def init_store(conn: psycopg.Connection) -> None:
+    """Создает таблицы и функции хранилища, обновляет реестр признаков."""
+    run_sql_file(conn, SQL_DIR / "feature_store.sql")
+    with conn.cursor() as cur:
+        cur.executemany(
+            """
+            INSERT INTO feature_store.feature_registry (name, description, unit, source, used_by_model)
+            VALUES (%s, %s, %s, %s, %s)
+            ON CONFLICT (name) DO UPDATE SET
+                description = EXCLUDED.description, unit = EXCLUDED.unit,
+                source = EXCLUDED.source, used_by_model = EXCLUDED.used_by_model,
+                updated_at = now()
+            """,
+            FEATURES,
+        )
+    conn.commit()
+
+
+def backfill(
+    conn: psycopg.Connection,
+    profiles: Sequence[int] | None = None,
+    step_s: float = DEFAULT_STEP_S,
+    insulation_class: int = INSULATION_CLASS,
+) -> dict[int, int]:
+    """Заполняет историю признаков SQL-функциями. Возвращает число строк по сессиям."""
+    with conn.cursor() as cur:
+        if profiles is None:
+            cur.execute(
+                "SELECT profile_id, rows_written FROM feature_store.backfill_all(%s, %s)",
+                (step_s, insulation_class),
+            )
+            written = {int(profile): int(rows) for profile, rows in cur.fetchall()}
+        else:
+            written = {}
+            for profile in profiles:
+                cur.execute(
+                    "SELECT feature_store.backfill_session(%s, %s, %s)",
+                    (profile, step_s, insulation_class),
+                )
+                written[int(profile)] = int(cur.fetchone()[0])
+    conn.commit()
+    return written
+
+
+def get_historical_features(
+    conn: psycopg.Connection, entity: str, as_of_s: float, names: Sequence[str] | None = None
+) -> dict[str, float] | None:
+    """Значения признаков сущности на заданный момент времени."""
+    frame = read_frame(conn, "SELECT * FROM feature_store.get_as_of(%s, %s)", (entity, as_of_s))
+    if frame.empty:
+        return None
+    row = frame.iloc[0]
+    selected = _check_names(names)
+    result = {name: None if pd.isna(row[name]) else float(row[name]) for name in selected}
+    result["event_time_s"] = float(row["event_time_s"])
+    return result
+
+
+def get_training_frame(
+    conn: psycopg.Connection, entities: Sequence[str], names: Sequence[str] | None = None
+) -> pd.DataFrame:
+    """История признаков для набора сущностей: основа обучающей выборки."""
+    selected = _check_names(names)
+    columns = ", ".join(["entity_id", "event_time_s", *selected])
+    return read_frame(
+        conn,
+        f"SELECT {columns} FROM feature_store.thermal_state "
+        "WHERE entity_id = ANY(%s) ORDER BY entity_id, event_time_s",
+        (list(entities),),
+    )
+
+
+def _check_names(names: Sequence[str] | None) -> list[str]:
+    """Проверяет имена признаков по реестру. Имена потом подставляются в SQL."""
+    if names is None:
+        return list(FEATURE_NAMES)
+    unknown = [name for name in names if name not in FEATURE_NAMES]
+    if unknown:
+        raise KeyError(f"Неизвестные признаки: {unknown}")
+    return list(names)

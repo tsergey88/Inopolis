@@ -3,7 +3,7 @@
 PYTHON ?= python
 CSV ?= data/raw/measures_v2.csv
 
-.PHONY: up down demo wheels download etl train test test-unit ddl
+.PHONY: up down demo wheels download etl features train test test-unit ddl
 
 # Запустить сервисы
 up:
@@ -33,6 +33,10 @@ download:
 # Полный ETL: файл -> raw -> cleaned -> enriched -> features
 etl:
 	$(PYTHON) -m src.etl_pipeline --csv $(CSV)
+
+# Обновить хранилище признаков: справочник, история в PostgreSQL, последние значения в Redis
+features:
+	$(PYTHON) -m src.feature_store.materialize
 
 # Обучить и выгрузить финальные модели в папку models
 train:

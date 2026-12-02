@@ -26,6 +26,10 @@ pydantic==2.14.4
 redis==8.2.0
 confluent-kafka==2.16.2
 
+# Сбор справочных данных с веб-страниц
+requests==2.34.2
+beautifulsoup4==4.15.0
+
 # Тесты
 httpx==0.29.0
 pytest==9.2.0
