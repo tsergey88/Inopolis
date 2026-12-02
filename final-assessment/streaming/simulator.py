@@ -12,16 +12,32 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator
 
+import numpy as np
 import pandas as pd
 
 from src.config import PROJECT_ROOT, STATOR_TARGETS
 from src.models.sensor_check import FAULT_KINDS, inject_fault
 
 SAMPLE_PATH = PROJECT_ROOT / "data" / "samples" / "session_sample.csv"
+SPLIT_PATH = PROJECT_ROOT / "models" / "split.json"
+# Сессия, из которой взят файл-пример: первые 40 минут. Она тестовая, модель
+# на ней не обучалась. Выбрана не лучшая, а типичная запись: ошибка оценки
+# на этом отрезке 4,6 °C при средней по тестовым сессиям 3,8 °C.
+SAMPLE_SESSION = 26
+
+ROLE_NOTES = {
+    "test": "Тестовая сессия: модель на ней не обучалась.",
+    "train": "Обучающая сессия: модель ее видела, ошибка на экране занижена.",
+    "synthetic": (
+        "Это не настоящий двигатель: модель на таких данных не обучалась, "
+        "оценка ротора и проверка датчиков здесь ненадежны."
+    ),
+}
 
 SIGNAL_COLUMNS: tuple[str, ...] = (
     "t_s",
@@ -75,6 +91,45 @@ def load_sample(path: Path = SAMPLE_PATH) -> pd.DataFrame:
     return pd.read_csv(path)
 
 
+def load_synthetic(n_rows: int = 4800, seed: int = 7) -> pd.DataFrame:
+    """Синтетическая сессия в формате сообщений автомобиля.
+
+    Данные создает упрощенная тепловая модель из src/data/synthetic.py.
+    Это заведомо другой "двигатель": на нем видно, как система ведет себя
+    на данных, непохожих на обучающие.
+    """
+    from src.data.synthetic import generate_session
+
+    raw = generate_session(profile_id=1, n_rows=n_rows, seed=seed)
+    return pd.DataFrame(
+        {
+            "t_s": np.arange(len(raw)) * 0.5,
+            "ambient": raw["ambient"],
+            "coolant": raw["coolant"],
+            "motor_speed": raw["motor_speed"],
+            "torque": raw["torque"],
+            "i_s": np.hypot(raw["i_d"], raw["i_q"]),
+            "u_s": np.hypot(raw["u_d"], raw["u_q"]),
+            "stator_winding": raw["stator_winding"],
+            "stator_tooth": raw["stator_tooth"],
+            "stator_yoke": raw["stator_yoke"],
+            "reference_pm": raw["pm"],
+        }
+    )
+
+
+def session_role(profile_id: int, split_path: Path = SPLIT_PATH) -> str | None:
+    """Говорит, тестовая это сессия или обучающая, по сохраненному разбиению."""
+    if not split_path.exists():
+        return None
+    split = json.loads(split_path.read_text(encoding="utf-8"))
+    if profile_id in split["test"]:
+        return "test"
+    if profile_id in split["train"]:
+        return "train"
+    return None
+
+
 def apply_fault(frame: pd.DataFrame, fault: Fault | None) -> pd.DataFrame:
     """Возвращает сессию с внесенной неисправностью датчика."""
     if fault is None:
@@ -93,11 +148,23 @@ SENSOR_NAMES = {
 }
 
 
-def describe(source: str, n_rows: int, speed: float, fault: Fault | None = None) -> str:
-    """Описание сессии имитатора для показа в интерфейсе."""
+def describe(
+    source: str,
+    n_rows: int,
+    speed: float,
+    fault: Fault | None = None,
+    role: str | None = None,
+) -> str:
+    """Описание сессии имитатора для показа в интерфейсе.
+
+    role: "test", "train" или "synthetic". От него зависит пометка о том,
+    можно ли доверять ошибке, которая видна на экране.
+    """
     minutes = n_rows * 0.5 / 60
     pace = "без пауз" if speed <= 0 else f"ускорение в {speed:g} раз" if speed != 1 else "в реальном времени"
-    text = f"Имитатор: {source}, {minutes:.0f} мин записи, {pace}."
+    text = f"Имитатор: {source}, {minutes:.0f} мин, {pace}."
+    if role in ROLE_NOTES:
+        text += " " + ROLE_NOTES[role]
     if fault is None:
         return text + " Датчики исправны."
     start = f"с {fault.start_s / 60:.0f}-й минуты"

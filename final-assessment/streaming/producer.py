@@ -4,6 +4,9 @@
     # сессия 70 из базы, в 20 раз быстрее реального времени
     python -m streaming.producer --profile 70 --speed 20
 
+    # синтетические данные: двигатель, которого модель никогда не видела
+    python -m streaming.producer --synthetic --speed 20
+
     # пример из файла без базы, со смещением датчика обмотки на 15 градусов
     python -m streaming.producer --sample --speed 50 \
         --fault-sensor stator_winding --fault-kind offset --fault-start 600 --fault-magnitude 15
@@ -37,7 +40,16 @@ from streaming.config import (
     ensure_topics,
     kafka_bootstrap,
 )
-from streaming.simulator import Fault, describe, load_sample, load_session, to_messages
+from streaming.simulator import (
+    SAMPLE_SESSION,
+    Fault,
+    describe,
+    load_sample,
+    load_session,
+    load_synthetic,
+    session_role,
+    to_messages,
+)
 
 
 def producer_config(bootstrap: str) -> dict[str, Any]:
@@ -155,6 +167,10 @@ def main() -> None:
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--profile", type=int, help="номер сессии из PostgreSQL")
     source.add_argument("--sample", action="store_true", help="пример сессии из data/samples")
+    source.add_argument(
+        "--synthetic", action="store_true",
+        help="синтетические данные упрощенной модели: другой двигатель, не из датасета",
+    )
     parser.add_argument("--vehicle", default=None, help="идентификатор автомобиля")
     parser.add_argument("--speed", type=float, default=1.0, help="ускорение времени, 0 без пауз")
     parser.add_argument("--limit", type=int, default=None, help="отправить не больше отсчетов")
@@ -167,14 +183,17 @@ def main() -> None:
 
     if args.sample:
         frame, default_vehicle = load_sample(), "sim-sample"
-        source = "пример стендовой записи (тестовая сессия 70)"
+        source, role = f"стендовая запись, сессия {SAMPLE_SESSION}", "test"
+    elif args.synthetic:
+        frame, default_vehicle = load_synthetic(), "sim-synthetic"
+        source, role = "синтетические данные упрощенной тепловой модели", "synthetic"
     else:
         from src.db import connect
 
         with connect() as conn:
             frame = load_session(conn, args.profile)
         default_vehicle = f"sim-{args.profile}"
-        source = f"стендовая запись, сессия {args.profile}"
+        source, role = f"стендовая запись, сессия {args.profile}", session_role(args.profile)
     if args.limit:
         frame = frame.iloc[: args.limit]
 
@@ -188,7 +207,7 @@ def main() -> None:
     ensure_topics(bootstrap)
     producer = TelemetryProducer.connect(bootstrap)
     print(f"Автомобиль {vehicle_id}, сессия {session_id}, отсчетов {len(frame)}, скорость x{args.speed:g}")
-    description = args.description or describe(source, len(frame), args.speed, fault)
+    description = args.description or describe(source, len(frame), args.speed, fault, role)
     print(description)
     stats = replay(
         producer, to_messages(frame, vehicle_id, fault, session_id, description), args.speed

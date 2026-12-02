@@ -109,9 +109,10 @@ def test_stream_end_to_end(test_database, kafka, redis_client):
     assert len(rows) == N_MESSAGES
     assert list(rows["t_s"]) == [m["t_s"] for m in messages]
     assert rows["kafka_offset"].is_monotonic_increasing
-    assert (rows["rotor_estimate"] - rows["reference_pm"]).abs().mean() < 5.0
+    # Первые минуты сессии: история еще не накоплена, поэтому допуск шире среднего.
+    assert (rows["rotor_estimate"] - rows["reference_pm"]).abs().mean() < 8.0
     assert quality["samples"].iloc[0] == N_MESSAGES
-    assert quality["mae"].iloc[0] < 5.0
+    assert quality["mae"].iloc[0] < 8.0
 
     # Состояние автомобиля сохранено в Redis.
     state = json.loads(redis_client.get(f"vehicle_state:{vehicle_id}"))

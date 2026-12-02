@@ -49,8 +49,8 @@ def test_estimate_is_close_to_measured_rotor_temperature(engine, messages):
     results = run(engine, messages)
     error = np.array([abs(r["rotor_estimate"] - r["reference_pm"]) for r in results])
 
-    # Сессия из тестовой выборки: средняя ошибка на ней около 1,6 градуса.
-    assert error.mean() < 3.0
+    # Типичная сессия из тестовой выборки: средняя ошибка на этом отрезке 4,6 градуса.
+    assert error.mean() < 6.0
     assert all(r["model_used"] == MAIN_MODEL for r in results)
     assert not any(r["sensor_alarm"] for r in results)
 
@@ -291,12 +291,12 @@ def test_vehicle_without_description(engine, messages):
 def test_describe_session():
     from streaming.simulator import describe
 
-    clean = describe("пример стендовой записи", 4800, 20)
-    offset = describe("сессия 70", 4800, 30, Fault("stator_winding", "offset", 1500.0, 15.0))
-    drift = describe("сессия 70", 1200, 1, Fault("stator_yoke", "drift", 60.0, 2.0))
-    stuck = describe("сессия 70", 1200, 0, Fault("stator_tooth", "stuck", 600.0))
+    clean = describe("стендовая запись, сессия 26", 4800, 20)
+    offset = describe("сессия 26", 4800, 30, Fault("stator_winding", "offset", 1500.0, 15.0))
+    drift = describe("сессия 26", 1200, 1, Fault("stator_yoke", "drift", 60.0, 2.0))
+    stuck = describe("сессия 26", 1200, 0, Fault("stator_tooth", "stuck", 600.0))
 
-    assert clean == "Имитатор: пример стендовой записи, 40 мин записи, ускорение в 20 раз. Датчики исправны."
+    assert clean == "Имитатор: стендовая запись, сессия 26, 40 мин, ускорение в 20 раз. Датчики исправны."
     assert "смещение датчика обмотки статора на +15 °C с 25-й минуты" in offset
     assert "в реальном времени" in drift and "дрейф датчика ярма статора 2 °C в минуту" in drift
     assert "без пауз" in stuck and "залипание датчика зубца статора с 10-й минуты" in stuck
@@ -308,3 +308,52 @@ def test_description_is_sent_only_in_first_message():
 
     assert stream[0]["description"] == "Описание"
     assert "description" not in stream[1] and "description" not in stream[2]
+
+
+def test_description_says_whether_session_was_used_for_training():
+    from streaming.simulator import describe
+
+    test = describe("сессия 26", 4800, 20, role="test")
+    train = describe("сессия 2", 4800, 20, Fault("stator_winding", "offset", 1500.0, 15.0), role="train")
+    synthetic = describe("синтетические данные", 4800, 20, role="synthetic")
+
+    assert "модель на ней не обучалась" in test
+    assert "модель ее видела, ошибка на экране занижена" in train
+    assert "не настоящий двигатель" in synthetic and "ненадежны" in synthetic
+    assert all(len(text) <= 300 for text in (test, train, synthetic))
+
+
+def test_session_role_from_split_file(tmp_path):
+    import json
+
+    from streaming.simulator import SAMPLE_SESSION, session_role
+
+    path = tmp_path / "split.json"
+    path.write_text(json.dumps({"train": [1, 2], "test": [3]}), encoding="utf-8")
+
+    assert session_role(3, path) == "test"
+    assert session_role(1, path) == "train"
+    assert session_role(99, path) is None
+    assert session_role(3, tmp_path / "missing.json") is None
+    # Файл-пример взят из тестовой сессии: по настоящему разбиению проекта.
+    assert session_role(SAMPLE_SESSION) == "test"
+
+
+def test_synthetic_vehicle_is_outside_training_data(engine):
+    """На синтетическом двигателе сообщения проходят проверку формата,
+    но оценка заметно хуже, чем на стендовой записи: это ожидаемо."""
+    from src.serving.schemas import Sample
+    from streaming.simulator import load_synthetic
+
+    frame = load_synthetic(n_rows=2400, seed=7)
+    stream = list(to_messages(frame, "sim-synthetic", session_id="s"))[::10]
+    for message in stream[:20]:
+        Sample.model_validate(message)
+
+    results = run(engine, stream)
+    synthetic_error = np.mean([abs(r["rotor_estimate"] - r["reference_pm"]) for r in results])
+    real = run(engine, list(to_messages(load_sample(), "car-1"))[::10])
+    real_error = np.mean([abs(r["rotor_estimate"] - r["reference_pm"]) for r in real])
+
+    assert not {"i_d", "i_q", "u_d", "u_q"} & set(stream[0])
+    assert synthetic_error > 2 * real_error

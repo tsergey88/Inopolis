@@ -132,6 +132,20 @@ services:
       consumer:
         condition: service_started
 
+  # Второй автомобиль демонстрации: синтетические данные другого "двигателя".
+  # На нем видно, как система ведет себя на данных, непохожих на обучающие.
+  simulator-synthetic:
+    <<: *app
+    profiles: ["demo"]
+    restart: "no"
+    command: ["python", "-m", "streaming.producer", "--synthetic", "--speed", "${SIM_SPEED:-20}"]
+    environment: *app-env
+    depends_on:
+      kafka:
+        condition: service_healthy
+      consumer:
+        condition: service_started
+
 volumes:
   pgdata:
   kafkadata:
