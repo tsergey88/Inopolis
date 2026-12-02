@@ -1,0 +1,33 @@
+// Формат ответа сервиса. Совпадает со схемой Estimate в src/serving/schemas.py.
+
+export interface SensorStatus {
+  measured: number;
+  predicted: number;
+  residual: number;
+  threshold: number;
+  alarm: boolean;
+}
+
+export interface Estimate {
+  vehicle_id: string;
+  session_id: string | null;
+  t_s: number;
+  rotor_estimate: number;
+  model_used: string;
+  low_confidence: boolean;
+  elapsed_s: number;
+  sensor_alarm: boolean;
+  suspect_sensor: string | null;
+  sensors: Record<string, SensorStatus>;
+  reference_pm: number | null;
+}
+
+export type ConnectionState = "connecting" | "open" | "closed";
+
+export const SENSOR_ORDER = ["stator_winding", "stator_tooth", "stator_yoke"] as const;
+
+export const SENSOR_TITLES: Record<string, string> = {
+  stator_winding: "Обмотка статора",
+  stator_tooth: "Зубец статора",
+  stator_yoke: "Ярмо статора",
+};

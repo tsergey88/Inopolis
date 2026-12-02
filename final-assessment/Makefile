@@ -3,7 +3,7 @@
 PYTHON ?= python
 CSV ?= data/raw/measures_v2.csv
 
-.PHONY: up down demo wheels download etl features train test test-unit ddl
+.PHONY: up down demo wheels frontend-build download etl features train test test-unit ddl
 
 # Запустить сервисы
 up:
@@ -21,6 +21,11 @@ wheels:
 		--only-binary=:all: --python-version 3.13 --implementation cp \
 		--platform manylinux2014_$(ARCH) --platform manylinux_2_17_$(ARCH) \
 		--platform manylinux_2_27_$(ARCH) --platform manylinux_2_28_$(ARCH)
+
+# Собрать веб-интерфейс на компьютере (нужен Node.js). Требуется только там,
+# где из контейнеров нет доступа к реестру npm.
+frontend-build:
+	cd frontend && npm ci --no-audit --no-fund && npm run build
 
 # Остановить сервисы
 down:
