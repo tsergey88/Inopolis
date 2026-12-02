@@ -177,7 +177,8 @@ def test_redis_state_store_gives_same_answers_as_memory(engine, messages):
 
     assert actual["rotor_estimate"] == pytest.approx(expected["rotor_estimate"])
     assert list(fake.data) == ["vehicle_state:car-1"]
-    assert in_redis.vehicles() == in_memory.vehicles() == ["car-1"]
+    assert in_redis.vehicles() == in_memory.vehicles()
+    assert [item["vehicle_id"] for item in in_redis.vehicles()] == ["car-1"]
     assert fake.ttl["vehicle_state:car-1"] == 60
     assert in_redis.reset("car-1") is True
     assert fake.data == {}
@@ -259,3 +260,51 @@ def test_buffered_store_saves_only_on_flush(engine, messages):
     assert buffered.list_ids() == ["car-1"]
     assert buffered.flush() == 0
     assert buffered.delete("car-1") is True
+
+
+def test_description_is_remembered_and_survives_new_session(engine, messages):
+    service = InferenceService(engine, InMemoryStateStore())
+    service.handle({**messages[0], "session_id": "a", "description": "Стенд, смещение датчика"})
+    service.handle({**messages[1], "session_id": "a"})
+
+    info = service.vehicles()[0]
+    assert info["description"] == "Стенд, смещение датчика"
+    assert info["session_id"] == "a"
+    assert info["last_t_s"] == messages[1]["t_s"]
+
+    # Новая сессия без описания: прежнее описание сохраняется.
+    service.handle({**messages[0], "session_id": "b"})
+    assert service.vehicles()[0]["description"] == "Стенд, смещение датчика"
+
+    # Новое описание заменяет прежнее.
+    service.handle({**messages[1], "session_id": "b", "description": "Другая запись"})
+    assert service.vehicles()[0]["description"] == "Другая запись"
+
+
+def test_vehicle_without_description(engine, messages):
+    service = InferenceService(engine, InMemoryStateStore())
+    service.handle(messages[0])
+
+    assert service.vehicles()[0]["description"] is None
+
+
+def test_describe_session():
+    from streaming.simulator import describe
+
+    clean = describe("пример стендовой записи", 4800, 20)
+    offset = describe("сессия 70", 4800, 30, Fault("stator_winding", "offset", 1500.0, 15.0))
+    drift = describe("сессия 70", 1200, 1, Fault("stator_yoke", "drift", 60.0, 2.0))
+    stuck = describe("сессия 70", 1200, 0, Fault("stator_tooth", "stuck", 600.0))
+
+    assert clean == "Имитатор: пример стендовой записи, 40 мин записи, ускорение в 20 раз. Датчики исправны."
+    assert "смещение датчика обмотки статора на +15 °C с 25-й минуты" in offset
+    assert "в реальном времени" in drift and "дрейф датчика ярма статора 2 °C в минуту" in drift
+    assert "без пауз" in stuck and "залипание датчика зубца статора с 10-й минуты" in stuck
+    assert all(len(text) <= 300 for text in (clean, offset, drift, stuck))
+
+
+def test_description_is_sent_only_in_first_message():
+    stream = list(to_messages(load_sample(), "car-1", session_id="s", description="Описание"))[:3]
+
+    assert stream[0]["description"] == "Описание"
+    assert "description" not in stream[1] and "description" not in stream[2]

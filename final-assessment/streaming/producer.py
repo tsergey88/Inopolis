@@ -37,7 +37,7 @@ from streaming.config import (
     ensure_topics,
     kafka_bootstrap,
 )
-from streaming.simulator import Fault, load_sample, load_session, to_messages
+from streaming.simulator import Fault, describe, load_sample, load_session, to_messages
 
 
 def producer_config(bootstrap: str) -> dict[str, Any]:
@@ -162,16 +162,19 @@ def main() -> None:
     parser.add_argument("--fault-kind", default="offset", help="offset, stuck или drift")
     parser.add_argument("--fault-start", type=float, default=600.0, help="начало неисправности, с")
     parser.add_argument("--fault-magnitude", type=float, default=15.0, help="величина неисправности")
+    parser.add_argument("--description", default=None, help="описание для интерфейса, по умолчанию составляется само")
     args = parser.parse_args()
 
     if args.sample:
         frame, default_vehicle = load_sample(), "sim-sample"
+        source = "пример стендовой записи (тестовая сессия 70)"
     else:
         from src.db import connect
 
         with connect() as conn:
             frame = load_session(conn, args.profile)
         default_vehicle = f"sim-{args.profile}"
+        source = f"стендовая запись, сессия {args.profile}"
     if args.limit:
         frame = frame.iloc[: args.limit]
 
@@ -185,7 +188,11 @@ def main() -> None:
     ensure_topics(bootstrap)
     producer = TelemetryProducer.connect(bootstrap)
     print(f"Автомобиль {vehicle_id}, сессия {session_id}, отсчетов {len(frame)}, скорость x{args.speed:g}")
-    stats = replay(producer, to_messages(frame, vehicle_id, fault, session_id), args.speed)
+    description = args.description or describe(source, len(frame), args.speed, fault)
+    print(description)
+    stats = replay(
+        producer, to_messages(frame, vehicle_id, fault, session_id, description), args.speed
+    )
     print(f"Отправлено {stats.sent}, доставлено {stats.delivered}, не доставлено {stats.failed}")
 
 

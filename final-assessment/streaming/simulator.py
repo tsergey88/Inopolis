@@ -86,17 +86,48 @@ def apply_fault(frame: pd.DataFrame, fault: Fault | None) -> pd.DataFrame:
     return result
 
 
+SENSOR_NAMES = {
+    "stator_winding": "обмотки статора",
+    "stator_tooth": "зубца статора",
+    "stator_yoke": "ярма статора",
+}
+
+
+def describe(source: str, n_rows: int, speed: float, fault: Fault | None = None) -> str:
+    """Описание сессии имитатора для показа в интерфейсе."""
+    minutes = n_rows * 0.5 / 60
+    pace = "без пауз" if speed <= 0 else f"ускорение в {speed:g} раз" if speed != 1 else "в реальном времени"
+    text = f"Имитатор: {source}, {minutes:.0f} мин записи, {pace}."
+    if fault is None:
+        return text + " Датчики исправны."
+    start = f"с {fault.start_s / 60:.0f}-й минуты"
+    sensor = SENSOR_NAMES[fault.sensor]
+    if fault.kind == "offset":
+        detail = f"смещение датчика {sensor} на {fault.magnitude:+g} °C"
+    elif fault.kind == "drift":
+        detail = f"дрейф датчика {sensor} {fault.magnitude:g} °C в минуту"
+    else:
+        detail = f"залипание датчика {sensor}"
+    return f"{text} Внесена неисправность: {detail} {start}."
+
+
 def to_messages(
     frame: pd.DataFrame,
     vehicle_id: str,
     fault: Fault | None = None,
     session_id: str | None = None,
+    description: str | None = None,
 ) -> Iterator[dict[str, Any]]:
-    """Сообщения автомобиля по порядку, по одному на отсчет."""
+    """Сообщения автомобиля по порядку, по одному на отсчет.
+
+    Описание передается только в первом сообщении: сервис его запоминает.
+    """
     frame = apply_fault(frame, fault)
-    for row in frame[list(SIGNAL_COLUMNS)].itertuples(index=False):
+    for index, row in enumerate(frame[list(SIGNAL_COLUMNS)].itertuples(index=False)):
         message: dict[str, Any] = {"vehicle_id": vehicle_id}
         if session_id is not None:
             message["session_id"] = session_id
+        if description and index == 0:
+            message["description"] = description
         message.update({name: round(float(value), 4) for name, value in zip(SIGNAL_COLUMNS, row)})
         yield message

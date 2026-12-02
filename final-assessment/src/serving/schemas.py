@@ -24,6 +24,13 @@ class Sample(BaseModel):
             "Если не задан, новой сессией считается отсчет со временем меньше предыдущего"
         ),
     )
+    description: str | None = Field(
+        default=None, max_length=300,
+        description=(
+            "Описание автомобиля или сессии для человека: что это за запись и что в ней "
+            "особенного. Показывается в интерфейсе. Достаточно прислать один раз"
+        ),
+    )
     t_s: float = Field(ge=0, description="Время отсчета в секундах от начала сессии")
     ambient: float = Field(ge=-60, le=100, description="Температура воздуха, °C")
     coolant: float = Field(ge=-60, le=160, description="Температура охлаждающей жидкости, °C")
@@ -48,6 +55,15 @@ class SensorStatus(BaseModel):
     residual: float = Field(description="Сглаженное расхождение, °C")
     threshold: float = Field(description="Порог срабатывания, °C")
     alarm: bool = Field(description="Расхождение превысило порог")
+
+
+class VehicleInfo(BaseModel):
+    """Автомобиль, от которого сервис получал данные."""
+
+    vehicle_id: str
+    description: str | None = Field(description="Описание, присланное вместе с данными")
+    session_id: str | None = Field(description="Текущая сессия")
+    last_t_s: float | None = Field(description="Время последнего отсчета в сессии, секунды")
 
 
 class Estimate(BaseModel):

@@ -1,16 +1,15 @@
 import AppBar from "@mui/material/AppBar";
 import Alert from "@mui/material/Alert";
-import Autocomplete from "@mui/material/Autocomplete";
 import Box from "@mui/material/Box";
 import Chip from "@mui/material/Chip";
 import Container from "@mui/material/Container";
-import TextField from "@mui/material/TextField";
 import Toolbar from "@mui/material/Toolbar";
 import Typography from "@mui/material/Typography";
 import { useState } from "react";
 import { ResidualChart, RotorChart } from "./components/Charts";
 import { SensorCard } from "./components/SensorCard";
 import { StatCard } from "./components/StatCard";
+import { VehiclePicker } from "./components/VehiclePicker";
 import { SENSOR_ORDER, SENSOR_TITLES, type ConnectionState } from "./types";
 import { useVehicleStream } from "./useVehicleStream";
 import { useVehicles } from "./useVehicles";
@@ -36,7 +35,8 @@ export default function App() {
   const { vehicles, refresh } = useVehicles();
   const [chosen, setChosen] = useState<string | null>(null);
   // Пока пользователь ничего не выбрал, показывается первый автомобиль из списка.
-  const vehicleId = chosen ?? vehicles[0] ?? null;
+  const selected = vehicles.find((item) => item.vehicle_id === chosen) ?? vehicles[0] ?? null;
+  const vehicleId = selected?.vehicle_id ?? null;
   const { state, points, latest } = useVehicleStream(vehicleId);
 
   const error = latest && latest.reference_pm !== null ? latest.rotor_estimate - latest.reference_pm : null;
@@ -49,23 +49,7 @@ export default function App() {
           <Typography variant="h6" component="h1" sx={{ flexGrow: 1 }}>
             Виртуальный датчик температуры ротора
           </Typography>
-          {/* Автомобили, от которых сервис получал данные. Список обновляется
-              каждые несколько секунд и при открытии. */}
-          <Autocomplete
-            size="small"
-            sx={{ width: 240 }}
-            options={vehicles}
-            // Значение всегда задано явно (строка или null): иначе компонент
-            // не покажет автомобиль, выбранный автоматически после загрузки списка.
-            value={vehicleId}
-            onOpen={refresh}
-            onChange={(_, value) => {
-              if (value !== null) setChosen(value);
-            }}
-            clearIcon={null}
-            noOptionsText="Автомобилей пока нет"
-            renderInput={(params) => <TextField {...params} label="Автомобиль" />}
-          />
+          <VehiclePicker vehicles={vehicles} selected={selected} onSelect={setChosen} onOpen={refresh} />
           {vehicleId ? (
             <Chip label={CONNECTION[state].label} color={CONNECTION[state].color} variant="outlined" />
           ) : (

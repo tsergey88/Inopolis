@@ -41,6 +41,7 @@ class VehicleState:
     first_t: float | None = None
     last_t: float | None = None
     session_id: str | None = None
+    description: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -49,6 +50,7 @@ class VehicleState:
             "first_t": self.first_t,
             "last_t": self.last_t,
             "session_id": self.session_id,
+            "description": self.description,
         }
 
     @classmethod
@@ -59,6 +61,7 @@ class VehicleState:
             first_t=data["first_t"],
             last_t=data["last_t"],
             session_id=data.get("session_id"),
+            description=data.get("description"),
         )
 
 
@@ -111,12 +114,18 @@ class Engine:
         t_s = float(sample["t_s"])
         session_id = sample.get("session_id")
         if state.last_t is not None:
-            if session_id != state.session_id:
+            new_session = session_id != state.session_id or (
+                session_id is None and t_s < state.last_t
+            )
+            if new_session:
+                # Описание автомобиля переживает смену сессии.
+                description = state.description
                 state = self.new_state()
-            elif session_id is None and t_s < state.last_t:
-                state = self.new_state()
+                state.description = description
             elif session_id is not None and t_s <= state.last_t:
                 return None, state
+        if sample.get("description"):
+            state.description = sample["description"]
         if state.first_t is None:
             state.first_t = t_s
             state.session_id = session_id

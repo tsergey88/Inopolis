@@ -22,6 +22,14 @@ export interface Estimate {
   reference_pm: number | null;
 }
 
+/** Автомобиль из списка сервиса. Совпадает со схемой VehicleInfo. */
+export interface VehicleInfo {
+  vehicle_id: string;
+  description: string | null;
+  session_id: string | null;
+  last_t_s: number | null;
+}
+
 export type ConnectionState = "connecting" | "open" | "closed";
 
 export const SENSOR_ORDER = ["stator_winding", "stator_tooth", "stator_yoke"] as const;

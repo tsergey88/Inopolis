@@ -129,6 +129,19 @@ class InferenceService:
         """Забывает автомобиль: следующая сессия начнется с чистого состояния."""
         return self.store.delete(vehicle_id)
 
-    def vehicles(self) -> list[str]:
-        """Автомобили, по которым сервис хранит состояние."""
-        return self.store.list_ids()
+    def vehicles(self) -> list[dict[str, Any]]:
+        """Автомобили, по которым сервис хранит состояние, с описанием."""
+        result = []
+        for vehicle_id in self.store.list_ids():
+            state = self.store.get(vehicle_id)
+            if state is None:
+                continue
+            result.append(
+                {
+                    "vehicle_id": vehicle_id,
+                    "description": state.description,
+                    "session_id": state.session_id,
+                    "last_t_s": state.last_t,
+                }
+            )
+        return result

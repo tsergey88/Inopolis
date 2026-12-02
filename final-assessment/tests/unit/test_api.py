@@ -188,7 +188,20 @@ def test_vehicles_list(client, messages):
     client.post("/predict", json={**messages[0], "vehicle_id": "car-b"})
     client.post("/predict", json=messages[0])
 
-    assert client.get("/vehicles").json() == ["car-1", "car-b"]
+    listed = client.get("/vehicles").json()
+    assert [item["vehicle_id"] for item in listed] == ["car-1", "car-b"]
+    assert listed[0]["description"] is None
 
     client.delete("/vehicles/car-b")
-    assert client.get("/vehicles").json() == ["car-1"]
+    assert [item["vehicle_id"] for item in client.get("/vehicles").json()] == ["car-1"]
+
+
+def test_vehicle_description_in_list(client, messages):
+    client.post("/predict", json={**messages[0], "description": "Стендовая запись, датчики исправны"})
+
+    info = client.get("/vehicles").json()[0]
+
+    assert info["description"] == "Стендовая запись, датчики исправны"
+    assert info["last_t_s"] == messages[0]["t_s"]
+    too_long = client.post("/predict", json={**messages[1], "description": "x" * 301})
+    assert too_long.status_code == 422

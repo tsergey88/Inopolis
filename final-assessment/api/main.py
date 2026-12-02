@@ -24,7 +24,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from src.serving.engine import Engine
-from src.serving.schemas import Estimate, Sample
+from src.serving.schemas import Estimate, Sample, VehicleInfo
 from src.serving.state import InferenceService, InMemoryStateStore, RedisStateStore
 
 PREDICTIONS_CHANNEL = "predictions:"
@@ -198,11 +198,11 @@ def create_app(service: InferenceService | None = None, redis_url: str | None = 
             remember(result)
         return results
 
-    @app.get("/vehicles", response_model=list[str], summary="Известные автомобили")
-    async def vehicles() -> list[str]:
-        """Идентификаторы автомобилей, от которых сервис получал данные.
+    @app.get("/vehicles", response_model=list[VehicleInfo], summary="Известные автомобили")
+    async def vehicles() -> list[dict[str, Any]]:
+        """Автомобили, от которых сервис получал данные, с описанием.
         В список попадают и автомобили, обработанные потоком из Kafka."""
-        return sorted(set(app.state.service.vehicles()) | set(app.state.latest))
+        return app.state.service.vehicles()
 
     @app.get(
         "/vehicles/{vehicle_id}/latest",
