@@ -33,7 +33,7 @@ NOTE = ParagraphStyle("note", fontName=FONT, fontSize=12, leading=16, textColor=
 
 pdf = canvas.Canvas(str(OUT), pagesize=(W, H))
 pdf.setTitle("Виртуальный датчик температуры ротора")
-pdf.setAuthor("Сергей Тимушев")
+pdf.setAuthor("Тимушев Сергей Алексеевич")
 slide_number = 0
 
 
@@ -122,7 +122,7 @@ pdf.setLineWidth(3)
 pdf.line(MARGIN, 232, MARGIN + 90, 232)
 pdf.setFont(FONT, 15)
 pdf.drawString(MARGIN, 196, "Итоговая аттестация курса «Инженер-архитектор в сфере искусственного интеллекта»")
-pdf.drawString(MARGIN, 172, "Сергей Тимушев")
+pdf.drawString(MARGIN, 172, "Тимушев Сергей Алексеевич, Университет Иннополис")
 
 # 2. Проблема
 start("Проблема")

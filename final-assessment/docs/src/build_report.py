@@ -88,7 +88,7 @@ def figure(name: str, caption: str, width: float = 1.0, folder=FIGURES) -> None:
 story.append(Spacer(1, 1.2 * cm))
 story.append(Paragraph("Виртуальный датчик температуры ротора тягового электродвигателя для диагностического ПО электромобиля", TITLE))
 story.append(Paragraph("Итоговая аттестация курса «Инженер-архитектор в сфере искусственного интеллекта»", SUBTITLE))
-story.append(Paragraph("Автор: Сергей Тимушев", SUBTITLE))
+story.append(Paragraph("Студент: Тимушев Сергей Алексеевич", SUBTITLE))
 story.append(Spacer(1, 0.6 * cm))
 
 # 1. Введение
@@ -339,7 +339,7 @@ def page_number(canvas, doc) -> None:
 def main() -> None:
     doc = SimpleDocTemplate(
         str(OUT), pagesize=A4, leftMargin=2 * cm, rightMargin=2 * cm, topMargin=1.8 * cm, bottomMargin=1.8 * cm,
-        title="Виртуальный датчик температуры ротора", author="Сергей Тимушев",
+        title="Виртуальный датчик температуры ротора", author="Тимушев Сергей Алексеевич",
     )
     doc.build(story, onFirstPage=page_number, onLaterPages=page_number)
     print(f"Сохранено: {OUT.name}, страниц: {doc.page}")
