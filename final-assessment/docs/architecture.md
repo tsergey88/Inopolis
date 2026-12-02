@@ -2,6 +2,10 @@
 
 ## Диаграмма
 
+![Архитектура системы](architecture.png)
+
+Та же схема в текстовом виде:
+
 ```mermaid
 flowchart LR
     subgraph SRC["Источники данных"]

@@ -3,7 +3,7 @@
 PYTHON ?= python
 CSV ?= data/raw/measures_v2.csv
 
-.PHONY: up down demo wheels frontend-build download etl features train test test-unit ddl
+.PHONY: up down demo wheels frontend-build docs download etl features train test test-unit ddl
 
 # Запустить сервисы
 up:
@@ -38,6 +38,12 @@ download:
 # Полный ETL: файл -> raw -> cleaned -> enriched -> features
 etl:
 	$(PYTHON) -m src.etl_pipeline --csv $(CSV)
+
+# Собрать диаграмму архитектуры, отчет и презентацию в папке docs
+docs:
+	$(PYTHON) docs/src/build_architecture.py
+	$(PYTHON) docs/src/build_report.py
+	$(PYTHON) docs/src/build_presentation.py
 
 # Обновить хранилище признаков: справочник, история в PostgreSQL, последние значения в Redis
 features:

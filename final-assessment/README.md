@@ -6,6 +6,9 @@
 
 ## Документы
 
+- [Отчет](docs/report.pdf), 10 страниц
+- [Презентация](docs/presentation.pdf), 13 слайдов
+- [Диаграмма архитектуры](docs/architecture.png)
 - [Требования и метрики](docs/requirements.md)
 - [Архитектура решения](docs/architecture.md)
 - [План экспериментов и A/B-теста](docs/experiment_plan.md)
@@ -258,7 +261,7 @@ streaming/      имитатор автомобиля, producer и consumer Kafk
 frontend/       веб-интерфейс на React, TypeScript и MUI
 tests/          unit и интеграционные тесты
 deployment/     файлы сборки контейнеров
-docs/           требования, архитектура, отчет
+docs/           требования, архитектура, отчет, презентация; docs/src собирает их командой make docs
 ```
 
 ## Тесты
@@ -285,4 +288,4 @@ make test        # все тесты, нужны запущенные PostgreSQL
 | Docker Compose | Готово |
 | Хранилище признаков | Готово |
 | Веб-интерфейс | Готово |
-| Отчет и презентация | Запланировано |
+| Отчет и презентация | Готово |
