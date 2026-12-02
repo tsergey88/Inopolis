@@ -1,0 +1,9 @@
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "integration: тесты, которым нужен запущенный PostgreSQL",
+]
+
+[tool.coverage.run]
+source = ["src", "api", "streaming"]
+omit = ["src/data/download.py"]

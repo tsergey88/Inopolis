@@ -1,0 +1,13 @@
+.git
+.env
+.venv
+**/__pycache__
+.pytest_cache
+.coverage
+data/raw
+data/processed
+notebooks
+docs
+tests
+frontend/node_modules
+frontend/node_modules.nosync

@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.venv.nosync/
+.pytest_cache/
+.coverage
+htmlcov/
+.ipynb_checkpoints/
+
+# Секреты и локальные настройки
+.env
+
+# Данные: исходный файл весит 300 МБ и в репозиторий не кладется
+data/raw/*
+data/processed/*
+!data/raw/.gitkeep
+!data/processed/.gitkeep
+
+# Заранее скачанные пакеты для сборки образа без сети
+deployment/wheels/
+
+# Фронтенд
+node_modules
+node_modules.nosync/
+frontend/dist/
+frontend/.env
+
+# Системные файлы
+.DS_Store
+.idea/
+.vscode/
