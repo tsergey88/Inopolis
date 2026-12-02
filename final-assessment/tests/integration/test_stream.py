@@ -1,6 +1,8 @@
 """Сквозной тест потока на настоящих Kafka, PostgreSQL и Redis.
 
-Тест пропускается, если какой-то из сервисов недоступен.
+Тест работает в собственных темах Kafka, в отдельной базе PostgreSQL и в отдельной
+базе Redis, поэтому не мешает запущенным сервисам проекта и не оставляет в них
+следов. Тест пропускается, если какой-то из сервисов недоступен.
 """
 
 import json
@@ -13,7 +15,7 @@ from src.config import SQL_DIR
 from src.db import connect, read_frame, run_sql_file
 from src.serving.engine import Engine
 from src.serving.state import BufferedStateStore, InferenceService, RedisStateStore
-from streaming.config import DEAD_LETTER_TOPIC, TELEMETRY_TOPIC, ensure_topics, kafka_bootstrap, redis_url
+from streaming.config import ensure_topics, kafka_bootstrap, redis_url
 from streaming.consumer import PostgresSink, StreamProcessor, consumer_config
 from streaming.producer import TelemetryProducer, replay
 from streaming.simulator import load_sample, to_messages
@@ -27,11 +29,22 @@ N_MESSAGES = 300
 def kafka():
     confluent_kafka = pytest.importorskip("confluent_kafka")
     bootstrap = kafka_bootstrap()
+    suffix = uuid.uuid4().hex[:8]
+    topics = {
+        "telemetry_topic": f"test.telemetry.{suffix}",
+        "dead_letter_topic": f"test.telemetry.dlq.{suffix}",
+    }
     try:
-        ensure_topics(bootstrap)
+        ensure_topics(bootstrap, **topics)
     except Exception:
         pytest.skip("Kafka недоступна, тест потока пропущен")
-    return confluent_kafka, bootstrap
+    yield confluent_kafka, bootstrap, topics
+    # Темы теста удаляются, чтобы не накапливаться в брокере.
+    from confluent_kafka.admin import AdminClient
+
+    admin = AdminClient({"bootstrap.servers": bootstrap})
+    for future in admin.delete_topics(list(topics.values())).values():
+        future.result(timeout=30)
 
 
 @pytest.fixture(scope="module")
@@ -39,9 +52,7 @@ def redis_client():
     redis = pytest.importorskip("redis")
     if not redis_url():
         pytest.skip("Адрес Redis не задан, тест потока пропущен")
-    # Отдельная база Redis для теста. Рабочий обработчик потока читает ту же тему
-    # и хранит состояние автомобилей в базе 0: в общей базе он успел бы обработать
-    # сообщения теста первым, и тест увидел бы их как повторную доставку.
+    # Отдельная база Redis для теста: рабочие сервисы хранят состояние в базе 0.
     test_url = redis_url().rsplit("/", 1)[0] + "/15"
     client = redis.Redis.from_url(test_url, decode_responses=True)
     try:
@@ -52,14 +63,14 @@ def redis_client():
 
 
 def test_stream_end_to_end(test_database, kafka, redis_client):
-    confluent_kafka, bootstrap = kafka
+    confluent_kafka, bootstrap, topics = kafka
     vehicle_id = f"it-{uuid.uuid4().hex[:8]}"
     session_id = uuid.uuid4().hex[:8]
     group = f"it-group-{uuid.uuid4().hex[:8]}"
     messages = list(to_messages(load_sample(), vehicle_id, session_id=session_id))[:N_MESSAGES]
 
     # Отправка: все исправные сообщения и одно испорченное.
-    producer = TelemetryProducer.connect(bootstrap)
+    producer = TelemetryProducer.connect(bootstrap, **topics)
     stats = replay(producer, messages + [{**messages[0], "coolant": 9999.0}], speed=0)
     assert stats.delivered == N_MESSAGES + 1
     assert stats.failed == 0
@@ -72,13 +83,12 @@ def test_stream_end_to_end(test_database, kafka, redis_client):
     with connect() as conn:
         run_sql_file(conn, SQL_DIR / "serving.sql")
         consumer = confluent_kafka.Consumer(consumer_config(bootstrap, group))
-        consumer.subscribe([TELEMETRY_TOPIC])
+        consumer.subscribe([topics["telemetry_topic"]])
         processor = StreamProcessor(
             consumer, InferenceService(engine, store), store, PostgresSink(conn),
             publish=lambda result: published.append(result) if result["vehicle_id"] == vehicle_id else None,
         )
         try:
-            # В теме могут быть сообщения прежних запусков, поэтому ждем именно свои.
             deadline = time.monotonic() + 90
             while len(published) < N_MESSAGES and time.monotonic() < deadline:
                 processor.process_batch(consumer.consume(200, 1.0))
@@ -108,23 +118,18 @@ def test_stream_end_to_end(test_database, kafka, redis_client):
     assert state["last_t"] == messages[-1]["t_s"]
     assert state["session_id"] == session_id
 
-    # Смещение зафиксировано: тот же потребитель после перезапуска не получает
-    # сообщения теста заново. Чужие сообщения в теме возможны: ее может
-    # в это же время наполнять имитатор.
+    # Смещение зафиксировано: тот же потребитель после перезапуска ничего не получает заново.
     again = confluent_kafka.Consumer(consumer_config(bootstrap, group))
-    again.subscribe([TELEMETRY_TOPIC])
+    again.subscribe([topics["telemetry_topic"]])
     try:
-        repeated = [
-            m for m in again.consume(500, 5.0)
-            if m.error() is None and m.key() == vehicle_id.encode()
-        ]
+        repeated = [m for m in again.consume(500, 5.0) if m.error() is None]
     finally:
         again.close()
     assert repeated == []
 
     # Испорченное сообщение лежит в отдельной теме.
     dlq = confluent_kafka.Consumer(consumer_config(bootstrap, f"{group}-dlq"))
-    dlq.subscribe([DEAD_LETTER_TOPIC])
+    dlq.subscribe([topics["dead_letter_topic"]])
     try:
         deadline = time.monotonic() + 30
         found = False

@@ -19,15 +19,20 @@ def redis_url() -> str:
     return os.getenv("REDIS_URL", "")
 
 
-def ensure_topics(bootstrap: str, partitions: int = TOPIC_PARTITIONS) -> None:
+def ensure_topics(
+    bootstrap: str,
+    telemetry_topic: str = TELEMETRY_TOPIC,
+    dead_letter_topic: str = DEAD_LETTER_TOPIC,
+    partitions: int = TOPIC_PARTITIONS,
+) -> None:
     """Создает темы, если их еще нет."""
     from confluent_kafka.admin import AdminClient, NewTopic
 
     admin = AdminClient({"bootstrap.servers": bootstrap})
     existing = set(admin.list_topics(timeout=10).topics)
     wanted = [
-        NewTopic(TELEMETRY_TOPIC, num_partitions=partitions, replication_factor=1),
-        NewTopic(DEAD_LETTER_TOPIC, num_partitions=1, replication_factor=1),
+        NewTopic(telemetry_topic, num_partitions=partitions, replication_factor=1),
+        NewTopic(dead_letter_topic, num_partitions=1, replication_factor=1),
     ]
     missing = [topic for topic in wanted if topic.topic not in existing]
     if not missing:

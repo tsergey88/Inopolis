@@ -54,13 +54,17 @@ def producer_config(bootstrap: str) -> dict[str, Any]:
     }
 
 
-def route(message: dict[str, Any]) -> str:
+def route(
+    message: dict[str, Any],
+    telemetry_topic: str = TELEMETRY_TOPIC,
+    dead_letter_topic: str = DEAD_LETTER_TOPIC,
+) -> str:
     """Выбирает тему для сообщения: исправные в основную, остальные в отдельную."""
     try:
         Sample.model_validate(message)
     except ValidationError:
-        return DEAD_LETTER_TOPIC
-    return TELEMETRY_TOPIC
+        return dead_letter_topic
+    return telemetry_topic
 
 
 @dataclass
@@ -74,15 +78,22 @@ class DeliveryStats:
 class TelemetryProducer:
     """Асинхронная отправка сообщений с учетом результата доставки."""
 
-    def __init__(self, client: Any) -> None:
+    def __init__(
+        self,
+        client: Any,
+        telemetry_topic: str = TELEMETRY_TOPIC,
+        dead_letter_topic: str = DEAD_LETTER_TOPIC,
+    ) -> None:
         self._client = client
+        self._telemetry_topic = telemetry_topic
+        self._dead_letter_topic = dead_letter_topic
         self.stats = DeliveryStats()
 
     @classmethod
-    def connect(cls, bootstrap: str | None = None) -> "TelemetryProducer":
+    def connect(cls, bootstrap: str | None = None, **topics: str) -> "TelemetryProducer":
         from confluent_kafka import Producer
 
-        return cls(Producer(producer_config(bootstrap or kafka_bootstrap())))
+        return cls(Producer(producer_config(bootstrap or kafka_bootstrap())), **topics)
 
     def _on_delivery(self, error: Any, message: Any) -> None:
         """Вызывается клиентом, когда брокер подтвердил сообщение или повторы исчерпаны."""
@@ -93,7 +104,7 @@ class TelemetryProducer:
 
     def send(self, message: dict[str, Any]) -> str:
         """Ставит сообщение в очередь отправки и возвращает выбранную тему."""
-        topic = route(message)
+        topic = route(message, self._telemetry_topic, self._dead_letter_topic)
         key = str(message.get("vehicle_id", "")).encode("utf-8")
         value = json.dumps(message, ensure_ascii=False).encode("utf-8")
         while True:
@@ -104,7 +115,7 @@ class TelemetryProducer:
                 # Буфер клиента полон: ждем, пока часть сообщений уйдет.
                 self._client.poll(0.5)
         self.stats.sent += 1
-        if topic == DEAD_LETTER_TOPIC:
+        if topic == self._dead_letter_topic:
             self.stats.dead_letter += 1
         # Обрабатываем накопившиеся подтверждения, не блокируя отправку.
         self._client.poll(0)

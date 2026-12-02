@@ -96,6 +96,17 @@ def test_send_routes_broken_message_to_dead_letter(messages):
     assert producer.stats.dead_letter == 1
 
 
+def test_producer_uses_given_topics(messages):
+    client = FakeKafkaProducer()
+    producer = TelemetryProducer(client, telemetry_topic="t.main", dead_letter_topic="t.bad")
+
+    producer.send(messages[0])
+    producer.send({**messages[0], "i_s": -1.0})
+
+    assert [item["topic"] for item in client.produced] == ["t.main", "t.bad"]
+    assert producer.stats.dead_letter == 1
+
+
 def test_send_waits_when_buffer_is_full(messages):
     client = FakeKafkaProducer(buffer_errors=2)
     producer = TelemetryProducer(client)
