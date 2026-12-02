@@ -24,6 +24,7 @@ def csv_path(tmp_path_factory):
     frame.loc[120, "stator_winding"] += 40.0       # всплеск температуры
     frame.loc[200:202, "coolant"] = np.nan         # короткий пропуск
     frame.loc[700:739, "torque"] = np.nan          # длинный пропуск во второй сессии
+    frame.loc[300, ["motor_speed", "i_d"]] = 1e-200  # исчезающе малые значения
     path = tmp_path_factory.mktemp("data") / "measures.csv"
     frame.to_csv(path, index=False)
     return path

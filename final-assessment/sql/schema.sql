@@ -67,6 +67,13 @@ CREATE TABLE IF NOT EXISTS cleaned.cleaning_log (
     cleaned_at          TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+-- Заменяет исчезающе малое число нулем, чтобы умножение не вызывало ошибку
+-- потери значимости (underflow).
+CREATE OR REPLACE FUNCTION enriched.tiny_to_zero(x DOUBLE PRECISION)
+RETURNS DOUBLE PRECISION
+LANGUAGE sql IMMUTABLE PARALLEL SAFE
+AS $$ SELECT CASE WHEN abs(x) < 1e-100 THEN 0.0 ELSE x END $$;
+
 -- Enriched: к очищенным сигналам добавлены вычисляемые величины.
 CREATE TABLE IF NOT EXISTS enriched.measurements (
     row_id          BIGINT PRIMARY KEY,

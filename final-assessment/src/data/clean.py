@@ -13,11 +13,9 @@ from src.config import (
     PHYSICAL_LIMITS,
     RAW_SIGNALS,
     SAMPLE_PERIOD_S,
+    SPIKE_WINDOW,
     TEMPERATURE_SIGNALS,
 )
-
-# Окно скользящей медианы для поиска одиночных всплесков температуры.
-SPIKE_WINDOW = 5
 
 
 @dataclass
@@ -29,7 +27,7 @@ class CleaningReport:
     duplicates_removed: int = 0  # повторы по row_id (повторная загрузка файла)
     repeated_rows: int = 0       # соседние строки с одинаковыми значениями, не удаляются
     out_of_range: int = 0        # значения вне физических границ
-    spikes: int = 0              # всплески температуры
+    spikes: int = 0              # сбои датчиков температуры
     interpolated: int = 0        # значения, восстановленные интерполяцией
     rows_dropped: int = 0        # строки, которые восстановить не удалось
     rows_out: int = 0
@@ -62,6 +60,7 @@ def clean_session(
     *,
     limits: dict[str, tuple[float, float]] = PHYSICAL_LIMITS,
     max_temp_spike: float = MAX_TEMP_SPIKE_C,
+    spike_window: int = SPIKE_WINDOW,
     max_gap: int = MAX_GAP_SAMPLES,
 ) -> tuple[pd.DataFrame, CleaningReport]:
     """Очищает строки одной сессии.
@@ -101,11 +100,11 @@ def clean_session(
         report.out_of_range += int(bad.sum())
         data.loc[bad, name] = np.nan
 
-    # 3. Всплески температуры: отклонение от скользящей медианы больше порога.
+    # 3. Сбои датчиков температуры: отклонение от скользящей медианы больше порога.
     for name in TEMPERATURE_SIGNALS:
         if name not in data:
             continue
-        median = data[name].rolling(SPIKE_WINDOW, center=True, min_periods=1).median()
+        median = data[name].rolling(spike_window, center=True, min_periods=1).median()
         spike = (data[name] - median).abs() > max_temp_spike
         report.spikes += int(spike.sum())
         data.loc[spike, name] = np.nan

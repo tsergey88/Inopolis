@@ -65,6 +65,27 @@ def test_clean_session_fixes_temperature_spike(session):
     assert cleaned.loc[100, "stator_winding"] == pytest.approx(original, abs=1.0)
 
 
+def test_clean_session_fixes_glitch_of_several_samples(session):
+    """Провал показаний длиной в несколько отсчетов, как у датчика жидкости в датасете."""
+    original = session.loc[150:155, "coolant"].copy()
+    session.loc[150:155, "coolant"] -= 20.0
+
+    cleaned, report = clean_session(session)
+
+    assert report.spikes == 6
+    assert report.rows_dropped == 0
+    np.testing.assert_allclose(cleaned.loc[150:155, "coolant"], original, atol=0.5)
+
+
+def test_clean_session_keeps_slow_temperature_change(session):
+    """Плавный прогрев на 30 градусов за две минуты сбоем не считается."""
+    session["pm"] = session["pm"] + np.linspace(0.0, 30.0, len(session))
+
+    _, report = clean_session(session)
+
+    assert report.spikes == 0
+
+
 def test_clean_session_interpolates_short_gap(session):
     session.loc[30:32, "coolant"] = np.nan
 
