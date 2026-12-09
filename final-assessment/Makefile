@@ -39,11 +39,11 @@ download:
 etl:
 	$(PYTHON) -m src.etl_pipeline --csv $(CSV)
 
-# Собрать диаграмму архитектуры, отчет и презентацию в папке docs
+# Собрать диаграмму архитектуры и отчет в папке docs.
+# Презентация собирается отдельно из шаблона курса: docs/src/build_presentation_pptx.py
 docs:
 	$(PYTHON) docs/src/build_architecture.py
 	$(PYTHON) docs/src/build_report.py
-	$(PYTHON) docs/src/build_presentation.py
 
 # Обновить хранилище признаков: справочник, история в PostgreSQL, последние значения в Redis
 features:
