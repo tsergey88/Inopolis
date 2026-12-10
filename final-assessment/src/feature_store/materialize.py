@@ -14,11 +14,33 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import time
 
+import pandas as pd
+
+from src.config import PROJECT_ROOT
 from src.db import connect, read_frame
 from src.feature_store import magnets, offline, online
+
+SPLIT_PATH = PROJECT_ROOT / "models" / "split.json"
+
+
+def observed_rotor_max(conn) -> float:
+    """Наибольшая температура ротора в обучающих сессиях.
+
+    Тестовые сессии не используются, чтобы допущение о классе магнитов не
+    опиралось на данные проверки. Если разбиения еще нет, берутся все сессии.
+    """
+    sessions = read_frame(conn, "SELECT profile_id, pm_max FROM enriched.sessions")
+    if SPLIT_PATH.exists():
+        train = json.loads(SPLIT_PATH.read_text(encoding="utf-8"))["train"]
+        sessions = sessions[sessions["profile_id"].isin(train)]
+    observed = sessions["pm_max"].max()
+    if pd.isna(observed):
+        raise RuntimeError("В слое enriched.sessions нет температуры ротора: сначала запустите ETL")
+    return float(observed)
 
 
 def main() -> None:
@@ -36,12 +58,12 @@ def main() -> None:
         if not conflicts.empty:
             print("Источники расходятся сильнее допуска по классам: " + ", ".join(conflicts["series"]))
 
-        observed = read_frame(conn, "SELECT max(pm_max) AS pm FROM enriched.sessions")["pm"].iloc[0]
-        series = magnets.select_series(summary, float(observed))
-        magnets.save_selected(series, float(observed))
+        observed = observed_rotor_max(conn)
+        series = magnets.select_series(summary, observed)
+        magnets.save_selected(series, observed)
         print(
             f"Класс магнитов по допущению: {series['series']}, предел {series['tmax_c']:.0f} °C "
-            f"(наибольшая температура ротора в данных {observed:.1f} °C)"
+            f"(наибольшая температура ротора в обучающих сессиях {observed:.1f} °C)"
         )
 
         started = time.perf_counter()

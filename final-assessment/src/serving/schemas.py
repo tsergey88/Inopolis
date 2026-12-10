@@ -75,6 +75,19 @@ class MagnetStatus(BaseModel):
     remanence_loss_pct: float = Field(description="Потеря остаточной индукции относительно 20 °C, %")
 
 
+class StreamSample(Sample):
+    """Отсчет из Kafka: идентификатор сессии обязателен.
+
+    Без него повторную доставку старого отсчета нельзя отличить от начала новой
+    сессии, а журнал прогнозов не различает две сессии одного автомобиля.
+    """
+
+    session_id: str = Field(
+        min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_.:-]+$",
+        description="Идентификатор сессии. Новое значение начинает сессию заново",
+    )
+
+
 class Estimate(BaseModel):
     """Ответ сервиса на один отсчет."""
 

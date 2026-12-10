@@ -90,8 +90,10 @@ export default function App() {
               !latest
                 ? undefined
                 : latest.magnet
-                  ? `до предела магнитов ${latest.magnet.margin_c.toFixed(0)} °C, ` +
-                    `потеря индукции ${latest.magnet.remanence_loss_pct.toFixed(1)} %`
+                  ? (latest.magnet.margin_c >= 0
+                      ? `до предела магнитов ${latest.magnet.margin_c.toFixed(0)} °C`
+                      : `выше предела магнитов на ${(-latest.magnet.margin_c).toFixed(0)} °C`) +
+                    `, потеря индукции ${latest.magnet.remanence_loss_pct.toFixed(1)} %`
                   : `время сессии ${(latest.t_s / 60).toFixed(1)} мин`
             }
           />

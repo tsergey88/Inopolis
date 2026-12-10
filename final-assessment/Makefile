@@ -45,7 +45,7 @@ docs:
 	$(PYTHON) docs/src/build_architecture.py
 	$(PYTHON) docs/src/build_report.py
 
-# Обновить хранилище признаков: справочник, история в PostgreSQL, последние значения в Redis
+# Обновить хранилище признаков: каталоги магнитов, история в PostgreSQL, последние значения в Redis
 features:
 	$(PYTHON) -m src.feature_store.materialize
 

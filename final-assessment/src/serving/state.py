@@ -84,7 +84,10 @@ class BufferedStateStore:
     def get(self, vehicle_id: str) -> VehicleState | None:
         if vehicle_id in self._pending:
             return self._pending[vehicle_id]
-        return self._inner.get(vehicle_id)
+        state = self._inner.get(vehicle_id)
+        # Отдается копия: ядро меняет состояние на месте, и без копии изменения
+        # пакета попали бы в хранилище в памяти до flush, а discard их бы не откатил.
+        return None if state is None else VehicleState.from_dict(state.to_dict())
 
     def set(self, vehicle_id: str, state: VehicleState) -> None:
         self._pending[vehicle_id] = state

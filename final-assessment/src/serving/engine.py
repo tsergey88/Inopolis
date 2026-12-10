@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from src.config import PROJECT_ROOT, STATOR_TARGETS
+from src.feature_store.magnets import magnet_indicators
 from src.features.build import FeatureState
 from src.models.runtime import MODELS_DIR, OnnxPredictor, load_card, load_models
 from src.models.sensor_check import SensorCheck
@@ -97,13 +98,9 @@ class Engine:
         """Запас до предела магнитов и потеря остаточной индукции по оценке ротора."""
         if not self.magnets:
             return None
-        tmax, alpha = self.magnets["tmax_c"], self.magnets["alpha_br_pct_per_c"]
-        return {
-            "series": self.magnets["series"],
-            "tmax_c": tmax,
-            "margin_c": tmax - rotor_c,
-            "remanence_loss_pct": -alpha * (rotor_c - 20.0),
-        }
+        tmax = self.magnets["tmax_c"]
+        margin, loss = magnet_indicators(rotor_c, tmax, self.magnets["alpha_br_pct_per_c"])
+        return {"series": self.magnets["series"], "tmax_c": tmax, "margin_c": margin, "remanence_loss_pct": loss}
 
     def new_state(self) -> VehicleState:
         """Состояние для автомобиля, от которого еще не было отсчетов."""

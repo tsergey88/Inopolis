@@ -366,9 +366,19 @@ def test_magnet_status_in_estimate(engine, messages):
 
     assert engine.magnets is not None
     assert magnet["series"] == engine.magnets["series"]
-    assert magnet["margin_c"] == pytest.approx(engine.magnets["tmax_c"] - results[-1]["rotor_estimate"])
-    expected_loss = -engine.magnets["alpha_br_pct_per_c"] * (results[-1]["rotor_estimate"] - 20.0)
-    assert magnet["remanence_loss_pct"] == pytest.approx(expected_loss)
+    assert magnet["margin_c"] + results[-1]["rotor_estimate"] == pytest.approx(engine.magnets["tmax_c"])
+
+
+def test_magnet_status_numbers(engine):
+    """Класс H: предел 120 °C, коэффициент -0,11 %/°C. При 100 °C запас 20 °C, потеря 8,8 %."""
+    magnets = {"series": "H", "tmax_c": 120.0, "alpha_br_pct_per_c": -0.11}
+    bare = Engine(models=engine.models, card=engine.card, magnets=magnets)
+
+    status = bare.magnet_status(100.0)
+    hotter = bare.magnet_status(130.0)
+
+    assert status == {"series": "H", "tmax_c": 120.0, "margin_c": 20.0, "remanence_loss_pct": pytest.approx(8.8)}
+    assert hotter["margin_c"] == -10.0
 
 
 def test_magnet_status_without_catalog_data(engine):

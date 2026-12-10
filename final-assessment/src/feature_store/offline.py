@@ -39,6 +39,7 @@ FEATURES: tuple[tuple[str, str, str, str, bool], ...] = (
     ("remanence_loss_pct", "Потеря остаточной индукции магнитов относительно 20 °C", "%", "каталоги производителей магнитов", False),
 )
 FEATURE_NAMES: tuple[str, ...] = tuple(item[0] for item in FEATURES)
+MODEL_FEATURE_NAMES: tuple[str, ...] = tuple(item[0] for item in FEATURES if item[4])
 
 
 def entity_id(profile_id: int) -> str:
@@ -112,8 +113,13 @@ def get_historical_features(
 def get_training_frame(
     conn: psycopg.Connection, entities: Sequence[str], names: Sequence[str] | None = None
 ) -> pd.DataFrame:
-    """История признаков для набора сущностей: основа обучающей выборки."""
-    selected = _check_names(names)
+    """История признаков для набора сущностей: основа обучающей выборки.
+
+    По умолчанию отдаются только признаки модели. Признаки, которые не входят
+    в модель, можно запросить явно; часть из них, например запас до предела
+    магнитов, вычислена из температуры ротора, то есть из цели модели.
+    """
+    selected = _check_names(names) if names is not None else list(MODEL_FEATURE_NAMES)
     columns = ", ".join(["entity_id", "event_time_s", *selected])
     return read_frame(
         conn,

@@ -17,12 +17,13 @@
 Справочные данные ни одного из источников не являются данными о магнитах
 стендового двигателя: марка его магнитов неизвестна и выбирается по допущению.
 
-Запуск:
-    python -m src.feature_store.magnets
-
-Скрипт скачивает каталоги, разбирает таблицы, сверяет источники и сохраняет
-результат в PostgreSQL и в файл data/samples/magnet_grades.csv. Файл нужен,
-чтобы конвейер работал без доступа к сети.
+Модуль вызывается из полного обновления хранилища признаков:
+    python -m src.feature_store.materialize
+Там каталоги скачиваются, разбираются и сверяются, результат сохраняется
+в PostgreSQL и в файл data/samples/magnet_grades.csv, выбирается класс магнитов
+и пересчитывается история признаков. Файл нужен, чтобы конвейер работал без
+доступа к сети. Отдельного запуска у модуля нет: иначе таблицы каталогов,
+выбранный класс и история признаков могли бы разойтись.
 """
 
 from __future__ import annotations
@@ -104,11 +105,12 @@ def parse_vac(text: str) -> pd.DataFrame:
     коэффициенты Br и HcJ для 20-100 °C и, не для всех марок, для 20-150 °C,
     плотность, предельная температура (°C, °F).
     """
-    rows = []
+    rows, skipped = [], []
     pattern = re.compile(rf"VACODYM (\d{{3}} [A-Z]{{2}})\s+\d+/[\d.]+\s+\d+\s+((?:{_NUMBER}\s*)+)")
     for match in pattern.finditer(text):
         numbers = [float(value) for value in match.group(2).split()]
         if len(numbers) not in (19, 21):
+            skipped.append(match.group(1))
             continue
         rows.append(
             {
@@ -120,6 +122,8 @@ def parse_vac(text: str) -> pd.DataFrame:
                 "tmax_c": numbers[-2],
             }
         )
+    if skipped:
+        print(f"VAC: строки не разобраны, число значений не совпало: {', '.join(skipped)}")
     frame = pd.DataFrame(rows, columns=COLUMNS).drop_duplicates("grade")
     if frame.empty:
         raise ValueError("Таблица марок VAC не найдена")
@@ -170,7 +174,13 @@ def parse_emagnets(html: str) -> pd.DataFrame:
 
 
 def series_of(tmax_c: float) -> str:
-    """Температурный класс по предельной температуре: ближайший класс не выше нее."""
+    """Температурный класс марки по ее предельной температуре.
+
+    Берется старший класс, номинальный предел которого не выше предела марки
+    с допуском 5 °C (марка с пределом 115 °C относится к классу H на 120 °C).
+    Марки с пределом ниже 75 °C относятся к классу N: поэтому сводный предел
+    класса N получается ниже номинальных 80 °C.
+    """
     name = SERIES[0][0]
     for series, limit in SERIES:
         if tmax_c >= limit - 5.0:
@@ -274,18 +284,22 @@ def collect(use_network: bool = True) -> pd.DataFrame:
             grades = pd.concat(frames, ignore_index=True)
             save_snapshot(grades)
             return grades
+        except ImportError:
+            # Нет библиотеки разбора: это ошибка установки, а не сети, ее нельзя скрывать.
+            raise
         except Exception as error:  # сеть недоступна или документ изменился
-            print(f"Каталоги получить не удалось ({type(error).__name__}), используется сохраненный файл")
+            print(f"Каталоги получить не удалось ({type(error).__name__}: {error}), используется сохраненный файл")
     return load_snapshot()
 
 
-def save_snapshot(grades: pd.DataFrame, path: Path = SNAPSHOT_PATH) -> None:
+def save_snapshot(grades: pd.DataFrame, path: Path | None = None) -> None:
+    path = path or SNAPSHOT_PATH
     path.parent.mkdir(parents=True, exist_ok=True)
     grades.to_csv(path, index=False)
 
 
-def load_snapshot(path: Path = SNAPSHOT_PATH) -> pd.DataFrame:
-    return pd.read_csv(path)
+def load_snapshot(path: Path | None = None) -> pd.DataFrame:
+    return pd.read_csv(path or SNAPSHOT_PATH)
 
 
 def save_to_db(conn, grades: pd.DataFrame, summary: pd.DataFrame) -> None:
@@ -316,22 +330,3 @@ def save_to_db(conn, grades: pd.DataFrame, summary: pd.DataFrame) -> None:
             ],
         )
     conn.commit()
-
-
-def main() -> None:
-    from src.config import SQL_DIR
-    from src.db import connect, run_sql_file
-
-    grades = collect()
-    summary, conflicts = consensus(grades)
-    print(summary.to_string(index=False))
-    if not conflicts.empty:
-        print("Источники расходятся сильнее допуска:")
-        print(conflicts.to_string(index=False))
-    with connect() as conn:
-        run_sql_file(conn, SQL_DIR / "feature_store.sql")
-        save_to_db(conn, grades, summary)
-
-
-if __name__ == "__main__":
-    main()

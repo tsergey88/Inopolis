@@ -134,6 +134,7 @@ services:
     environment: *app-env
     volumes:
       - ./data/raw:/app/data/raw:ro
+      - ./data/samples:/app/data/samples
       - ./models:/app/models
     depends_on:
       postgres:

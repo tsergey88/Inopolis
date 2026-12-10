@@ -18,7 +18,8 @@
 Автоматическая фиксация смещения выключена. Если на шаге 2 или 3 произошел
 сбой, смещение не фиксируется и пакет будет прочитан снова. Повторная
 обработка безопасна: запись в базу не создает дубликатов, а отсчеты, уже
-учтенные в состоянии, пропускаются.
+учтенные в состоянии, пропускаются. Для этого каждое сообщение должно нести
+идентификатор сессии: сообщение без него считается некорректным.
 """
 
 from __future__ import annotations
@@ -31,7 +32,7 @@ from typing import Any, Callable
 from pydantic import ValidationError
 
 from src.config import SQL_DIR
-from src.serving.schemas import Sample
+from src.serving.schemas import StreamSample
 from src.serving.state import BufferedStateStore, InferenceService
 from streaming.config import (
     CONSUMER_GROUP,
@@ -123,7 +124,7 @@ class StreamProcessor:
     def _handle(self, message: Any) -> dict[str, Any] | None:
         """Обрабатывает одно сообщение. Некорректное уходит в отдельную тему."""
         try:
-            sample = Sample.model_validate_json(message.value())
+            sample = StreamSample.model_validate_json(message.value())
         except ValidationError:
             self.stats.invalid += 1
             if self._dead_letter is not None:

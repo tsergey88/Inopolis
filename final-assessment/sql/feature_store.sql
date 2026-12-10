@@ -102,6 +102,9 @@ BEGIN
     SELECT tmax_c, alpha_br_pct_per_c INTO v_magnet_tmax, v_magnet_alpha
     FROM feature_store.magnet_series
     WHERE series = p_magnet_series;
+    IF p_magnet_series IS NOT NULL AND NOT FOUND THEN
+        RAISE EXCEPTION 'Класс магнитов % не найден в feature_store.magnet_series', p_magnet_series;
+    END IF;
 
     DELETE FROM feature_store.thermal_state WHERE entity_id = v_entity;
 

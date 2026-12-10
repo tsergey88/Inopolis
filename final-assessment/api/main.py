@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 from contextlib import asynccontextmanager, suppress
 from typing import Any
@@ -28,6 +29,10 @@ from src.serving.schemas import Estimate, Sample, VehicleInfo
 from src.serving.state import InferenceService, InMemoryStateStore, RedisStateStore
 
 PREDICTIONS_CHANNEL = "predictions:"
+# Пауза перед повторной подпиской на прогнозы после обрыва связи с Redis, с.
+RELAY_RETRY_S = 2.0
+
+logger = logging.getLogger(__name__)
 MAX_BATCH = 2000
 
 
@@ -80,19 +85,36 @@ async def _relay_from_redis(app: FastAPI, redis_url: str) -> None:
     """Пересылает прогнозы обработчика потока из Redis клиентам WebSocket."""
     import redis.asyncio as aioredis
 
-    client = aioredis.from_url(redis_url, decode_responses=True)
-    pubsub = client.pubsub()
-    await pubsub.psubscribe(PREDICTIONS_CHANNEL + "*")
+    # При обрыве связи с Redis подписка восстанавливается после паузы,
+    # иначе клиенты WebSocket молча перестали бы получать прогнозы.
+    while True:
+        client = aioredis.from_url(redis_url, decode_responses=True)
+        pubsub = client.pubsub()
+        try:
+            await pubsub.psubscribe(PREDICTIONS_CHANNEL + "*")
+            async for message in pubsub.listen():
+                if message["type"] == "pmessage":
+                    _relay_message(app, message["data"])
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            logger.warning("Связь с Redis потеряна (%s), повтор через %s с", error, RELAY_RETRY_S)
+        finally:
+            await pubsub.aclose()
+            await client.aclose()
+        await asyncio.sleep(RELAY_RETRY_S)
+
+
+def _relay_message(app: FastAPI, data: str) -> None:
+    """Передает один прогноз клиентам. Испорченное сообщение пропускается."""
     try:
-        async for message in pubsub.listen():
-            if message["type"] != "pmessage":
-                continue
-            payload = json.loads(message["data"])
-            app.state.latest[payload["vehicle_id"]] = payload
-            app.state.broadcaster.publish(payload["vehicle_id"], payload)
-    finally:
-        await pubsub.aclose()
-        await client.aclose()
+        payload = json.loads(data)
+        vehicle_id = payload["vehicle_id"]
+    except (ValueError, KeyError, TypeError):
+        logger.warning("Пропущено некорректное сообщение из Redis")
+        return
+    app.state.latest[vehicle_id] = payload
+    app.state.broadcaster.publish(vehicle_id, payload)
 
 
 def create_app(service: InferenceService | None = None, redis_url: str | None = None) -> FastAPI:
@@ -236,13 +258,14 @@ def create_app(service: InferenceService | None = None, redis_url: str | None = 
                 done, _ = await asyncio.wait(
                     {receiver, getter}, return_when=asyncio.FIRST_COMPLETED
                 )
-                if receiver in done:
+                if getter in done:
+                    await websocket.send_json(getter.result())
+                else:
                     getter.cancel()
+                if receiver in done:
                     if receiver.exception() is not None:
                         break
                     receiver = asyncio.create_task(websocket.receive_text())
-                    continue
-                await websocket.send_json(getter.result())
         except WebSocketDisconnect:
             pass
         finally:

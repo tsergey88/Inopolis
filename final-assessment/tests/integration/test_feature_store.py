@@ -110,16 +110,43 @@ def test_margins_from_insulation_limit_and_magnet_catalogs(store):
     assert row["magnet_margin_c"] == pytest.approx(series["tmax_c"] - row["pm"])
     assert row["remanence_loss_pct"] == pytest.approx(-series["alpha_br_pct_per_c"] * (row["pm"] - 20))
 
-    offline.backfill(conn, profiles=[1], insulation_limit=180.0)
-    other = read_frame(
-        conn,
-        "SELECT winding_margin_c, magnet_margin_c FROM feature_store.thermal_state "
-        "WHERE entity_id = 'session-1' AND event_time_s = 300",
-    ).iloc[0]
-    assert other["winding_margin_c"] == pytest.approx(180.0 - row["stator_winding"])
-    # Класс магнитов не задан: показатели магнитов остаются пустыми.
-    assert other["magnet_margin_c"] is None or np.isnan(other["magnet_margin_c"])
-    offline.backfill(conn, profiles=[1], magnet_series="H")
+    try:
+        offline.backfill(conn, profiles=[1], insulation_limit=180.0)
+        other = read_frame(
+            conn,
+            "SELECT winding_margin_c, magnet_margin_c FROM feature_store.thermal_state "
+            "WHERE entity_id = 'session-1' AND event_time_s = 300",
+        ).iloc[0]
+        assert other["winding_margin_c"] == pytest.approx(180.0 - row["stator_winding"])
+        # Класс магнитов не задан: показатели магнитов остаются пустыми.
+        assert other["magnet_margin_c"] is None or np.isnan(other["magnet_margin_c"])
+    finally:
+        offline.backfill(conn, profiles=[1], magnet_series="H")
+
+
+def test_unknown_magnet_series_is_an_error(store):
+    conn, _ = store
+
+    with pytest.raises(Exception, match="не найден"):
+        offline.backfill(conn, profiles=[1], magnet_series="h")
+    conn.rollback()
+
+
+def test_observed_rotor_max_uses_train_sessions(store, monkeypatch, tmp_path):
+    from src.feature_store import materialize
+
+    conn, _ = store
+    sessions = read_frame(conn, "SELECT profile_id, pm_max FROM enriched.sessions ORDER BY profile_id")
+    split = tmp_path / "split.json"
+    split.write_text('{"train": [1], "test": [2]}', encoding="utf-8")
+
+    monkeypatch.setattr(materialize, "SPLIT_PATH", tmp_path / "missing.json")
+    everything = materialize.observed_rotor_max(conn)
+    monkeypatch.setattr(materialize, "SPLIT_PATH", split)
+    train_only = materialize.observed_rotor_max(conn)
+
+    assert everything == pytest.approx(sessions["pm_max"].max())
+    assert train_only == pytest.approx(sessions.loc[sessions["profile_id"] == 1, "pm_max"].iloc[0])
 
 
 def test_magnet_tables_filled(store):
@@ -128,7 +155,10 @@ def test_magnet_tables_filled(store):
     series = read_frame(conn, "SELECT series, sources FROM feature_store.magnet_series")
 
     assert dict(zip(grades["source"], grades["n"])) == {"VAC": 7, "E-Magnets UK": 7}
-    assert (series["sources"] >= 1).all()
+    # Во фрагменте VAC нет марок класса EH, остальные классы есть в обоих источниках.
+    assert dict(zip(series["series"], series["sources"])) == {
+        "N": 2, "M": 2, "H": 2, "SH": 2, "UH": 2, "EH": 1, "AH": 2,
+    }
 
 
 def test_point_in_time_lookup(store):
@@ -143,6 +173,16 @@ def test_point_in_time_lookup(store):
     # Между точками сетки берется последняя запись из прошлого, а не ближайшая.
     assert between == exact
     assert before_start is None and unknown is None
+
+
+def test_training_frame_defaults_to_model_features(store):
+    """По умолчанию в обучающую выборку не попадают признаки, вычисленные из цели."""
+    conn, _ = store
+
+    frame = offline.get_training_frame(conn, ["session-1"])
+
+    assert set(frame.columns) == {"entity_id", "event_time_s", *offline.MODEL_FEATURE_NAMES}
+    assert "magnet_margin_c" not in frame.columns
 
 
 def test_training_frame(store):

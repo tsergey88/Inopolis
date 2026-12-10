@@ -27,7 +27,8 @@ def test_pipeline_requirements_match_main_requirements():
     main = read_pins(PROJECT_ROOT / "requirements.txt")
     pipeline = read_pins(PROJECT_ROOT / "deployment" / "requirements-pipeline.txt")
 
-    assert {"scikit-learn", "skl2onnx", "requests"} <= set(pipeline)
+    # Без библиотек разбора каталоги магнитов не обновятся из сети.
+    assert {"scikit-learn", "skl2onnx", "requests", "pdfplumber", "beautifulsoup4"} <= set(pipeline)
     for name, version in pipeline.items():
         assert main.get(name) == version, name
 

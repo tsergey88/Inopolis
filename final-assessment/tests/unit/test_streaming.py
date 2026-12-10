@@ -388,3 +388,38 @@ def test_postgres_sink_rolls_back_on_error(engine, messages):
         PostgresSink(conn).write(results)
 
     assert conn.rollbacks == 1 and conn.commits == 0
+
+
+def test_failed_write_does_not_change_saved_state(engine, messages):
+    """Сбой записи второго пакета: состояние после первого пакета не меняется.
+
+    Хранилище в памяти отдает сам объект состояния, поэтому без копии изменения
+    неудачного пакета остались бы в нем, и повтор пакета был бы пропущен целиком.
+    """
+    processor, consumer, sink, inner, _ = make_processor(engine)
+    processor.process_batch(as_batch(messages[:10]))
+    saved_last_t = inner.get("car-1").last_t
+    sink.failures = 1
+
+    with pytest.raises(ConnectionError):
+        processor.process_batch(as_batch(messages[10:20], start=10))
+    retried = processor.process_batch(as_batch(messages[10:20], start=10))
+
+    assert inner.get("car-1").last_t == messages[19]["t_s"]
+    assert saved_last_t == messages[9]["t_s"]
+    assert len(retried) == 10
+    assert processor.stats.duplicates == 0
+    assert len(sink.rows) == 20
+
+
+def test_message_without_session_goes_to_dead_letter(engine, messages):
+    """Без идентификатора сессии повтор старого отсчета не отличить от новой сессии."""
+    dead = []
+    processor, _, sink, _, _ = make_processor(engine, dead_letter=lambda key, value: dead.append(value))
+    without_session = {key: value for key, value in messages[0].items() if key != "session_id"}
+
+    processor.process_batch([FakeMessage(without_session, 0), FakeMessage(messages[0], 1)])
+
+    assert processor.stats.invalid == 1
+    assert len(dead) == 1
+    assert len(sink.rows) == 1

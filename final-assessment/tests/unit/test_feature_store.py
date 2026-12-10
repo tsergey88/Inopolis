@@ -115,12 +115,31 @@ def test_collect_falls_back_to_snapshot(monkeypatch, capsys, tmp_path):
     magnets.save_snapshot(both_sources(), snapshot)
     monkeypatch.setattr(magnets, "fetch_pdf", no_network)
     monkeypatch.setattr(magnets, "SNAPSHOT_PATH", snapshot)
-    monkeypatch.setattr(magnets, "load_snapshot", lambda path=snapshot: pd.read_csv(path))
 
     grades = magnets.collect(use_network=True)
 
     assert set(grades["source"]) == {"VAC", "E-Magnets UK"}
     assert "используется сохраненный файл" in capsys.readouterr().out
+
+
+def test_collect_does_not_hide_missing_library(monkeypatch):
+    def no_library(content):
+        raise ImportError("pdfplumber")
+
+    monkeypatch.setattr(magnets, "fetch_pdf", lambda url: b"%PDF")
+    monkeypatch.setattr(magnets, "pdf_text", no_library)
+
+    with pytest.raises(ImportError):
+        magnets.collect()
+
+
+def test_parse_vac_reports_skipped_rows(capsys):
+    broken = VAC_TEXT.replace("7.6 120 250", "7.6 120 250 12")
+
+    grades = magnets.parse_vac(broken)
+
+    assert "VACODYM 238 TP" not in set(grades["grade"])
+    assert "238 TP" in capsys.readouterr().out
 
 
 def test_collect_uses_both_sources(monkeypatch):
@@ -145,8 +164,10 @@ def test_repository_snapshots_are_usable():
     selected = json.loads(magnets.SELECTED_PATH.read_text(encoding="utf-8"))
 
     assert set(grades["source"]) == {"VAC", "E-Magnets UK"}
-    assert selected["series"] in set(summary["series"])
-    assert selected["sources"] == 2
+    row = summary.set_index("series").loc[selected["series"]]
+    assert selected["sources"] == row["sources"] == 2
+    assert selected["tmax_c"] == row["tmax_c"]
+    assert selected["alpha_br_pct_per_c"] == pytest.approx(row["alpha_br_pct_per_c"])
 
 
 class RecordingConnection:

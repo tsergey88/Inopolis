@@ -205,3 +205,18 @@ def test_vehicle_description_in_list(client, messages):
     assert info["last_t_s"] == messages[0]["t_s"]
     too_long = client.post("/predict", json={**messages[1], "description": "x" * 301})
     assert too_long.status_code == 422
+
+
+def test_relay_skips_broken_messages():
+    """Испорченное сообщение из Redis пропускается и не останавливает пересылку."""
+    from types import SimpleNamespace
+
+    from api.main import Broadcaster, _relay_message
+
+    app = SimpleNamespace(state=SimpleNamespace(latest={}, broadcaster=Broadcaster()))
+
+    _relay_message(app, "not json")
+    _relay_message(app, '{"t_s": 1}')
+    _relay_message(app, '{"vehicle_id": "car-1", "t_s": 2}')
+
+    assert app.state.latest == {"car-1": {"vehicle_id": "car-1", "t_s": 2}}
