@@ -17,7 +17,7 @@ CREATE TABLE IF NOT EXISTS feature_store.feature_registry (
     updated_at     TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
--- Прежний справочник изоляции из Википедии больше не используется.
+-- Таблица прежней версии хранилища, удаляется при обновлении существующей базы.
 DROP TABLE IF EXISTS feature_store.insulation_classes;
 
 -- Свойства марок неодимовых магнитов из каталогов производителей.

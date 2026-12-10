@@ -24,10 +24,11 @@ flowchart LR
         CLEAN["cleaned<br/>очищенные данные"]
         ENR["enriched<br/>вычисляемые величины"]
         FEAT["features<br/>признаки для обучения"]
+        FS["feature_store<br/>история признаков, каталоги магнитов"]
         LOG["журнал прогнозов"]
     end
 
-    REDIS["Redis<br/>признаки в реальном времени"]
+    REDIS["Redis<br/>состояние автомобилей, последние признаки"]
 
     subgraph ML["Машинное обучение"]
         TRAIN["Обучение"]
@@ -44,19 +45,20 @@ flowchart LR
     MON["Мониторинг<br/>качество по сессиям"]
 
     CSV -->|ETL| RAW --> CLEAN --> ENR --> FEAT
-    WEB --> FEAT
+    FEAT --> FS
+    WEB -->|сбор и сверка| FS
+    FS --> REDIS
     FEAT --> TRAIN --> EVAL --> STORE
     SIM --> KAFKA --> CONS
+    STORE --> CONS
     CONS --> REDIS
     CONS --> LOG
     STORE --> API
     REDIS --> API
     API --> UI
     API --> DIAG
-    API --> LOG
     LOG --> MON
-    FEAT --> MON
-    MON -.->|сигнал к переобучению| TRAIN
+    MON -.->|сигнал к переобучению, план| TRAIN
 ```
 
 ## Компоненты
