@@ -26,7 +26,7 @@ from src.models.sensor_check import FAULT_KINDS, inject_fault
 SAMPLE_PATH = PROJECT_ROOT / "data" / "samples" / "session_sample.csv"
 SPLIT_PATH = PROJECT_ROOT / "models" / "split.json"
 # Сессия, из которой взят файл-пример: первые 40 минут. Она тестовая, модель
-# на ней не обучалась. Выбрана не лучшая, а типичная запись: ошибка оценки
+# на ней не обучалась. Выбрана намеренно не лучшая запись: ошибка оценки
 # на этом отрезке 4,6 °C при средней по тестовым сессиям 3,8 °C.
 SAMPLE_SESSION = 26
 
