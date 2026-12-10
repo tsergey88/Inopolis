@@ -2,6 +2,8 @@
 #
 #   docker compose up -d --wait            инфраструктура, API и обработчик потока
 #   docker compose --profile demo up -d    то же и имитатор автомобиля
+#   docker compose --profile pipeline run --rm pipeline
+#                                          подготовка данных и обучение моделей
 #
 # Порты на компьютере задаются в файле .env, внутри сети сервисы обращаются
 # друг к другу по именам и стандартным портам.
@@ -117,6 +119,26 @@ services:
       - "${FRONTEND_PORT:-5173}:80"
     depends_on:
       api:
+        condition: service_healthy
+
+  # Подготовка данных и обучение: запускается только с профилем pipeline.
+  # Нужен датасет в data/raw (команда make download). Результат: слои данных
+  # и хранилище признаков в PostgreSQL, последние признаки в Redis, модели в models/.
+  pipeline:
+    build:
+      context: .
+      dockerfile: deployment/Dockerfile.pipeline
+    image: motor-virtual-sensor-pipeline:latest
+    profiles: ["pipeline"]
+    restart: "no"
+    environment: *app-env
+    volumes:
+      - ./data/raw:/app/data/raw:ro
+      - ./models:/app/models
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
         condition: service_healthy
 
   # Имитатор автомобиля: запускается только с профилем demo.

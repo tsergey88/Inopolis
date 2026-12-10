@@ -1,0 +1,26 @@
+# Образ для подготовки данных и обучения: ETL, хранилище признаков, обучение моделей.
+# Датасет и папка моделей подключаются при запуске, в образ они не входят.
+FROM python:3.13-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+WORKDIR /app
+
+# Как и в основном образе: если в deployment/wheels есть заранее скачанные пакеты
+# (команда make wheels), установка идет из них без обращения к сети.
+COPY deployment/ /tmp/deployment/
+RUN if ls /tmp/deployment/wheels/*.whl > /dev/null 2>&1; then \
+        pip install --no-cache-dir --no-index --find-links /tmp/deployment/wheels \
+            -r /tmp/deployment/requirements-pipeline.txt; \
+    else \
+        pip install --no-cache-dir -r /tmp/deployment/requirements-pipeline.txt; \
+    fi \
+    && rm -rf /tmp/deployment
+
+COPY src ./src
+COPY sql ./sql
+COPY data/samples ./data/samples
+
+# Полный цикл: файл -> слои данных -> хранилище признаков -> обучение и выгрузка моделей.
+CMD ["sh", "-c", "python -m src.etl_pipeline --csv data/raw/measures_v2.csv && python -m src.feature_store.materialize && python -m src.models.train"]

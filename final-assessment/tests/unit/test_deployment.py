@@ -23,6 +23,15 @@ def test_runtime_requirements_match_main_requirements():
         assert main.get(name) == version, name
 
 
+def test_pipeline_requirements_match_main_requirements():
+    main = read_pins(PROJECT_ROOT / "requirements.txt")
+    pipeline = read_pins(PROJECT_ROOT / "deployment" / "requirements-pipeline.txt")
+
+    assert {"scikit-learn", "skl2onnx", "requests"} <= set(pipeline)
+    for name, version in pipeline.items():
+        assert main.get(name) == version, name
+
+
 def test_runtime_image_does_not_need_training_libraries():
     runtime = read_pins(PROJECT_ROOT / "deployment" / "requirements-runtime.txt")
 

@@ -17,7 +17,7 @@ demo:
 # ARCH: aarch64 для Apple Silicon, x86_64 для остальных.
 ARCH ?= $(shell uname -m | sed 's/arm64/aarch64/')
 wheels:
-	$(PYTHON) -m pip download -r deployment/requirements-runtime.txt -d deployment/wheels \
+	$(PYTHON) -m pip download -r deployment/requirements-runtime.txt -r deployment/requirements-pipeline.txt -d deployment/wheels \
 		--only-binary=:all: --python-version 3.13 --implementation cp \
 		--platform manylinux2014_$(ARCH) --platform manylinux_2_17_$(ARCH) \
 		--platform manylinux_2_27_$(ARCH) --platform manylinux_2_28_$(ARCH)
@@ -53,9 +53,10 @@ features:
 train:
 	$(PYTHON) -m src.models.train
 
-# Все тесты с измерением покрытия (интеграционным нужен запущенный PostgreSQL)
+# Все тесты с измерением покрытия кода в src, api и streaming.
+# Интеграционным тестам нужны запущенные PostgreSQL, Kafka и Redis (make up).
 test:
-	$(PYTHON) -m pytest --cov=src --cov-report=term-missing
+	$(PYTHON) -m pytest --cov --cov-report=term-missing
 
 # Только unit-тесты
 test-unit:

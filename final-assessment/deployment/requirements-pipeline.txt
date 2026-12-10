@@ -1,0 +1,16 @@
+# Библиотеки для подготовки данных и обучения в контейнере:
+# ETL, хранилище признаков, обучение и выгрузка моделей.
+# Версии совпадают с requirements.txt, совпадение проверяется тестом.
+numpy==2.5.5
+pandas==3.1.2
+psycopg[binary]==3.3.9
+python-dotenv==1.2.4
+kagglehub==1.0.3
+scikit-learn==1.9.1
+scipy==1.18.1
+onnx==1.23.2
+onnxruntime==1.32.0
+skl2onnx==1.20.0
+redis==8.2.0
+requests==2.34.2
+beautifulsoup4==4.15.0

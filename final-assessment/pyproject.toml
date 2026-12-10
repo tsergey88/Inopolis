@@ -1,7 +1,7 @@
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 markers = [
-    "integration: тесты, которым нужен запущенный PostgreSQL",
+    "integration: тесты, которым нужны запущенные PostgreSQL, Kafka и Redis",
 ]
 
 [tool.coverage.run]
