@@ -74,6 +74,15 @@ export default function App() {
             Оценка ротора считается резервной моделью без датчиков статора и менее точна.
           </Alert>
         )}
+        {latest?.magnet?.warning && (
+          <Alert severity="warning">
+            Магниты ротора близко к пределу: запас по оценке {latest.magnet.margin_c.toFixed(0)} °C при пороге{" "}
+            {latest.magnet.warning_margin_c.toFixed(0)} °C. Порог складывается из двух частей:{" "}
+            {latest.magnet.time_reserve_c.toFixed(0)} °C резерва, чтобы успеть снизить нагрузку (даже при самом
+            быстром нагреве в данных это больше 5 минут), и {latest.magnet.error_allowance_c.toFixed(0)} °C
+            поправки на ошибку оценки: на горячем роторе модель занижает температуру.
+          </Alert>
+        )}
         {latest && !latest.sensor_alarm && latest.low_confidence && (
           <Alert severity="warning">
             Идет накопление истории после подключения: оценка менее точна еще примерно{" "}

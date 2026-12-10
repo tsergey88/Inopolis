@@ -57,6 +57,9 @@ def test_predict_returns_estimate(client, messages):
     assert body["low_confidence"] is True
     assert set(body["sensors"]) == {"stator_winding", "stator_tooth", "stator_yoke"}
     assert abs(body["rotor_estimate"] - messages[0]["reference_pm"]) < 15
+    magnet = body["magnet"]
+    assert magnet["warning"] is (magnet["margin_c"] < magnet["warning_margin_c"])
+    assert magnet["warning_margin_c"] == magnet["time_reserve_c"] + magnet["error_allowance_c"]
 
 
 def test_predict_keeps_history_between_requests(client, messages):

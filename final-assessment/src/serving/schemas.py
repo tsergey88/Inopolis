@@ -73,6 +73,16 @@ class MagnetStatus(BaseModel):
     tmax_c: float = Field(description="Предельная рабочая температура класса, °C")
     margin_c: float = Field(description="Запас оценки ротора до предела, °C")
     remanence_loss_pct: float = Field(description="Потеря остаточной индукции относительно 20 °C, %")
+    warning: bool = Field(description="Запас по оценке меньше порога предупреждения: магниты близко к пределу")
+    warning_margin_c: float = Field(
+        description="Порог предупреждения по запасу, °C: резерв времени плюс поправка на ошибку оценки"
+    )
+    time_reserve_c: float = Field(
+        description="Резерв времени, °C: при самом быстром нагреве в данных это больше 5 минут до предела"
+    )
+    error_allowance_c: float = Field(
+        description="Поправка на ошибку оценки, °C: на горячем роторе модель занижает температуру и завышает запас"
+    )
 
 
 class StreamSample(Sample):

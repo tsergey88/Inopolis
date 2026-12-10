@@ -377,8 +377,19 @@ def test_magnet_status_numbers(engine):
     status = bare.magnet_status(100.0)
     hotter = bare.magnet_status(130.0)
 
-    assert status == {"series": "H", "tmax_c": 120.0, "margin_c": 20.0, "remanence_loss_pct": pytest.approx(8.8)}
+    assert status["margin_c"] == 20.0
+    assert status["remanence_loss_pct"] == pytest.approx(8.8)
     assert hotter["margin_c"] == -10.0
+
+
+@pytest.mark.parametrize("rotor_c, warning", [(90.0, False), (97.0, False), (97.5, True), (110.0, True)])
+def test_magnet_warning_threshold(engine, rotor_c, warning):
+    """Порог 23 °C: 15 °C резерва времени и 8 °C поправки на ошибку оценки."""
+    magnets = {"series": "H", "tmax_c": 120.0, "alpha_br_pct_per_c": -0.11}
+    status = Engine(models=engine.models, card=engine.card, magnets=magnets).magnet_status(rotor_c)
+
+    assert status["warning_margin_c"] == status["time_reserve_c"] + status["error_allowance_c"] == 23.0
+    assert status["warning"] is warning
 
 
 def test_magnet_status_without_catalog_data(engine):

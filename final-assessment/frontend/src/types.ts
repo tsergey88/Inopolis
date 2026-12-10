@@ -13,6 +13,10 @@ export interface MagnetStatus {
   tmax_c: number;
   margin_c: number;
   remanence_loss_pct: number;
+  warning: boolean;
+  warning_margin_c: number;
+  time_reserve_c: number;
+  error_allowance_c: number;
 }
 
 export interface Estimate {

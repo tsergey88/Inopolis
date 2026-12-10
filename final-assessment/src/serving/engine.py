@@ -31,6 +31,21 @@ MAGNETS_PATH = PROJECT_ROOT / "data" / "samples" / "magnet_series.json"
 
 MAIN_MODEL = "rotor_pm"
 FALLBACK_MODEL = "rotor_pm_fallback"
+# Предупреждение о нагреве магнитов: запас до предела по оценке ротора меньше
+# суммы двух частей. Расчет в разделе 7 ноутбука 04.
+# Резерв времени 15 °C. Горячий ротор (выше 90 °C) в обучающих сессиях за
+# 5 минут нагревался не больше чем на 7,8 °C, поэтому от предупреждения до
+# предела проходит больше 5 минут даже при самом быстром нагреве: достаточно,
+# чтобы снизить нагрузку.
+MAGNET_TIME_RESERVE_C = 15.0
+# Поправка на ошибку оценки 8 °C. На горячем роторе модель занижает температуру
+# и тем самым завышает запас. 95-й процентиль завышения выше 80 °C на
+# перекрестной проверке 7,6 °C, округлен вверх. Поправка подобрана для основной
+# модели; у резервной модели ошибка больше, и при ее работе предупреждение
+# остается ориентиром.
+MAGNET_ERROR_ALLOWANCE_C = 8.0
+MAGNET_WARNING_MARGIN_C = MAGNET_TIME_RESERVE_C + MAGNET_ERROR_ALLOWANCE_C
+
 # Время после подключения, в течение которого оценка ротора менее точна.
 # Получено в ноутбуке 04: ошибка сравнивается с обычной через 20-40 минут.
 WARMUP_S = 1200.0
@@ -100,7 +115,16 @@ class Engine:
             return None
         tmax = self.magnets["tmax_c"]
         margin, loss = magnet_indicators(rotor_c, tmax, self.magnets["alpha_br_pct_per_c"])
-        return {"series": self.magnets["series"], "tmax_c": tmax, "margin_c": margin, "remanence_loss_pct": loss}
+        return {
+            "series": self.magnets["series"],
+            "tmax_c": tmax,
+            "margin_c": margin,
+            "remanence_loss_pct": loss,
+            "warning": bool(margin < MAGNET_WARNING_MARGIN_C),
+            "warning_margin_c": MAGNET_WARNING_MARGIN_C,
+            "time_reserve_c": MAGNET_TIME_RESERVE_C,
+            "error_allowance_c": MAGNET_ERROR_ALLOWANCE_C,
+        }
 
     def new_state(self) -> VehicleState:
         """Состояние для автомобиля, от которого еще не было отсчетов."""
