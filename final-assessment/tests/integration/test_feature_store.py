@@ -6,9 +6,9 @@ import pytest
 from src.data.synthetic import generate_dataset
 from src.db import connect, read_frame
 from src.etl_pipeline import run_pipeline
-from src.feature_store import offline, scrape
+from src.feature_store import magnets, offline
 from src.feature_store.online import OnlineFeatureStore, materialize
-from tests.unit.test_feature_store import FakeRedis
+from tests.unit.test_feature_store import FakeRedis, both_sources
 
 pytestmark = pytest.mark.integration
 
@@ -23,8 +23,10 @@ def store(test_database, tmp_path_factory):
     with connect() as conn:
         run_pipeline(conn, path)
         offline.init_store(conn)
-        scrape.scrape(conn, use_network=False)
-        written = offline.backfill(conn, step_s=10.0)
+        grades = both_sources()
+        summary, _ = magnets.consensus(grades)
+        magnets.save_to_db(conn, grades, summary)
+        written = offline.backfill(conn, step_s=10.0, magnet_series="H")
         yield conn, written
 
 
@@ -50,7 +52,7 @@ def test_backfill_writes_time_grid(store):
 def test_backfill_is_repeatable(store):
     conn, written = store
 
-    again = offline.backfill(conn, profiles=[1], step_s=10.0)
+    again = offline.backfill(conn, profiles=[1], step_s=10.0, magnet_series="H")
     total = read_frame(conn, "SELECT count(*) AS n FROM feature_store.thermal_state")["n"].iloc[0]
 
     assert again == {1: 75}
@@ -93,23 +95,40 @@ def test_sql_window_features(store):
     assert stored["winding_rate_c_per_min"].iloc[0] == 0.0
 
 
-def test_margin_uses_scraped_insulation_class(store):
+def test_margins_from_insulation_limit_and_magnet_catalogs(store):
     conn, _ = store
     row = read_frame(
         conn,
-        "SELECT s.winding_margin_c, f.stator_winding FROM feature_store.thermal_state s "
+        "SELECT s.winding_margin_c, s.magnet_margin_c, s.remanence_loss_pct, f.stator_winding, f.pm "
+        "FROM feature_store.thermal_state s "
         "JOIN features.motor_features f ON f.profile_id = 1 AND f.t_s = s.event_time_s "
         "WHERE s.entity_id = 'session-1' AND s.event_time_s = 300",
     ).iloc[0]
+    series = read_frame(conn, "SELECT * FROM feature_store.magnet_series WHERE series = 'H'").iloc[0]
 
     assert row["winding_margin_c"] == pytest.approx(155.0 - row["stator_winding"])
+    assert row["magnet_margin_c"] == pytest.approx(series["tmax_c"] - row["pm"])
+    assert row["remanence_loss_pct"] == pytest.approx(-series["alpha_br_pct_per_c"] * (row["pm"] - 20))
 
-    offline.backfill(conn, profiles=[1], insulation_class=180)
+    offline.backfill(conn, profiles=[1], insulation_limit=180.0)
     other = read_frame(
-        conn, "SELECT winding_margin_c FROM feature_store.thermal_state WHERE entity_id = 'session-1' AND event_time_s = 300"
+        conn,
+        "SELECT winding_margin_c, magnet_margin_c FROM feature_store.thermal_state "
+        "WHERE entity_id = 'session-1' AND event_time_s = 300",
     ).iloc[0]
     assert other["winding_margin_c"] == pytest.approx(180.0 - row["stator_winding"])
-    offline.backfill(conn, profiles=[1])
+    # Класс магнитов не задан: показатели магнитов остаются пустыми.
+    assert other["magnet_margin_c"] is None or np.isnan(other["magnet_margin_c"])
+    offline.backfill(conn, profiles=[1], magnet_series="H")
+
+
+def test_magnet_tables_filled(store):
+    conn, _ = store
+    grades = read_frame(conn, "SELECT source, count(*) AS n FROM feature_store.magnet_grades GROUP BY source")
+    series = read_frame(conn, "SELECT series, sources FROM feature_store.magnet_series")
+
+    assert dict(zip(grades["source"], grades["n"])) == {"VAC": 7, "E-Magnets UK": 7}
+    assert (series["sources"] >= 1).all()
 
 
 def test_point_in_time_lookup(store):

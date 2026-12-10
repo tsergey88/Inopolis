@@ -66,6 +66,15 @@ class VehicleInfo(BaseModel):
     last_t_s: float | None = Field(description="Время последнего отсчета в сессии, секунды")
 
 
+class MagnetStatus(BaseModel):
+    """Состояние магнитов ротора по оценке температуры и каталогам производителей."""
+
+    series: str = Field(description="Температурный класс магнитов, принятый по допущению")
+    tmax_c: float = Field(description="Предельная рабочая температура класса, °C")
+    margin_c: float = Field(description="Запас оценки ротора до предела, °C")
+    remanence_loss_pct: float = Field(description="Потеря остаточной индукции относительно 20 °C, %")
+
+
 class Estimate(BaseModel):
     """Ответ сервиса на один отсчет."""
 
@@ -73,6 +82,9 @@ class Estimate(BaseModel):
     session_id: str | None = None
     t_s: float
     rotor_estimate: float = Field(description="Оценка температуры ротора, °C")
+    magnet: MagnetStatus | None = Field(
+        default=None, description="Запас до предела магнитов и потеря индукции, если известны свойства магнитов"
+    )
     model_used: str = Field(description="Какая модель дала оценку: основная или резервная")
     low_confidence: bool = Field(
         description="Оценка менее точна: идет прогрев после подключения или сработала проверка датчика"

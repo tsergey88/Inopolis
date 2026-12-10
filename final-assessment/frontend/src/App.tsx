@@ -86,7 +86,14 @@ export default function App() {
             title="Оценка температуры ротора"
             value={latest ? latest.rotor_estimate.toFixed(1) : "-"}
             unit="°C"
-            note={latest ? `время сессии ${(latest.t_s / 60).toFixed(1)} мин` : undefined}
+            note={
+              !latest
+                ? undefined
+                : latest.magnet
+                  ? `до предела магнитов ${latest.magnet.margin_c.toFixed(0)} °C, ` +
+                    `потеря индукции ${latest.magnet.remanence_loss_pct.toFixed(1)} %`
+                  : `время сессии ${(latest.t_s / 60).toFixed(1)} мин`
+            }
           />
           <StatCard
             title="Измерение на стенде"

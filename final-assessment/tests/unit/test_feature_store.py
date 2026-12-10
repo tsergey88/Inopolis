@@ -1,83 +1,159 @@
 """Тесты хранилища признаков без внешних сервисов."""
 
+import json
+
 import pandas as pd
 import pytest
 
 from src.config import PROJECT_ROOT
-from src.feature_store import scrape
+from src.feature_store import magnets
 from src.feature_store.offline import FEATURE_NAMES, FEATURES, _check_names, entity_id
 from src.feature_store.online import KEY_PREFIX, OnlineFeatureStore, materialize
 from src.features.build import feature_names
 
-FIXTURE = PROJECT_ROOT / "tests" / "fixtures" / "insulation_system_excerpt.html"
+FIXTURES = PROJECT_ROOT / "tests" / "fixtures"
 
 
-# Сбор справочника с веб-страницы
+# Каталоги магнитов
+
+VAC_TEXT = (FIXTURES / "vac_table_excerpt.txt").read_text(encoding="utf-8")
+EMAGNETS_HTML = (FIXTURES / "emagnets_temperature_ratings_excerpt.html").read_text(encoding="utf-8")
 
 
-def test_parse_insulation_classes_from_saved_page():
-    classes = scrape.parse_insulation_classes(FIXTURE.read_text(encoding="utf-8"))
+def test_parse_vac_table():
+    grades = magnets.parse_vac(VAC_TEXT).set_index("grade")
 
-    assert list(classes.columns) == scrape.COLUMNS
-    by_class = classes.set_index("thermal_class")
-    assert by_class.loc[155, "letter"] == "F"
-    assert by_class.loc[155, "max_hot_spot_c"] == 155.0
-    assert by_class.loc[180, "letter"] == "H"
-    assert classes["thermal_class"].is_monotonic_increasing
-    # Строка без обозначения класса по IEC (только буква S) в справочник не попадает.
-    assert 240 not in by_class.index
-    assert "[" not in "".join(classes["materials"].dropna())
-
-
-def test_parse_skips_unrelated_tables_and_reports_missing_table():
-    with pytest.raises(ValueError, match="не найдена"):
-        scrape.parse_insulation_classes("<table><tr><th>A</th></tr><tr><td>1</td></tr></table>")
+    assert len(grades) == 7
+    row = grades.loc["VACODYM 238 TP"]
+    assert row["br_t"] == 1.37
+    assert row["hcj_ka_m"] == 1273
+    assert row["alpha_br_pct_per_c"] == -0.111
+    assert row["tmax_c"] == 120
+    # У марки 510 HR нет коэффициентов для 20-150 °C: строка короче, но разбирается.
+    assert grades.loc["VACODYM 510 HR", "tmax_c"] == 60
+    assert grades.loc["VACODYM 510 HR", "alpha_br_pct_per_c"] == -0.115
 
 
-def test_snapshot_roundtrip(tmp_path):
-    classes = scrape.parse_insulation_classes(FIXTURE.read_text(encoding="utf-8"))
-    path = tmp_path / "nested" / "classes.csv"
-
-    scrape.save_snapshot(classes, path)
-    loaded = scrape.load_snapshot(path)
-
-    assert list(loaded["thermal_class"]) == list(classes["thermal_class"])
-    assert loaded["max_hot_spot_c"].tolist() == classes["max_hot_spot_c"].tolist()
+def test_parse_vac_without_table():
+    with pytest.raises(ValueError, match="VAC не найдена"):
+        magnets.parse_vac("Brochure text without the table")
 
 
-def test_repository_snapshot_is_usable():
-    classes = scrape.load_snapshot()
+def test_parse_emagnets_table():
+    series = magnets.parse_emagnets(EMAGNETS_HTML).set_index("grade")
 
-    assert {130, 155, 180} <= set(classes["thermal_class"])
+    assert list(series.index) == ["N", "M", "H", "SH", "UH", "EH", "AH"]
+    assert series.loc["N", "tmax_c"] == 80
+    assert series.loc["H", "alpha_br_pct_per_c"] == -0.11
+    assert series.loc["AH", "tmax_c"] == 230
 
 
-def test_scrape_falls_back_to_snapshot_when_network_fails(monkeypatch, capsys):
+def test_parse_emagnets_without_table():
+    with pytest.raises(ValueError, match="E-Magnets UK не найдена"):
+        magnets.parse_emagnets("<table><tr><td>A</td><td>B</td><td>C</td><td>D</td></tr></table>")
+
+
+@pytest.mark.parametrize(
+    "tmax, expected",
+    [(50, "N"), (80, "N"), (100, "M"), (110, "M"), (120, "H"), (140, "H"), (150, "SH"), (190, "UH"), (230, "AH")],
+)
+def test_series_of(tmax, expected):
+    assert magnets.series_of(tmax) == expected
+
+
+def both_sources():
+    return pd.concat([magnets.parse_vac(VAC_TEXT), magnets.parse_emagnets(EMAGNETS_HTML)], ignore_index=True)
+
+
+def test_consensus_takes_conservative_limit_and_counts_sources():
+    summary, conflicts = magnets.consensus(both_sources())
+    by_series = summary.set_index("series")
+
+    assert by_series.loc["H", "sources"] == 2
+    # Для класса H VAC дает 120 и 140 °C (медиана 130), E-Magnets UK дает 120 °C.
+    assert by_series.loc["H", "tmax_c"] == 120
+    assert by_series.loc["EH", "sources"] == 1    # в фрагменте VAC нет марок класса EH
+    # Во фрагменте по одной марке на класс, поэтому по классам N и M медиана не
+    # сглаживает различия и источники расходятся. По полному каталогу расхождений нет.
+    assert set(conflicts["series"]) == {"N", "M"}
+    assert list(summary["series"]) == [s for s in magnets.SERIES_ORDER if s in set(summary["series"])]
+
+
+def test_consensus_reports_disagreement():
+    grades = both_sources()
+    grades.loc[grades["grade"] == "SH", "alpha_br_pct_per_c"] = -0.2
+
+    _, conflicts = magnets.consensus(grades)
+
+    assert "SH" in set(conflicts["series"])
+
+
+def test_select_series_needs_two_sources_and_enough_margin():
+    summary, _ = magnets.consensus(both_sources())
+
+    assert magnets.select_series(summary, 113.6)["series"] == "H"
+    assert magnets.select_series(summary, 130.0)["series"] == "SH"
+    with pytest.raises(ValueError):
+        magnets.select_series(summary, 500.0)
+
+
+def test_magnet_indicators():
+    margin, loss = magnets.magnet_indicators(100.0, 120.0, -0.11)
+
+    assert margin == pytest.approx(20.0)
+    assert loss == pytest.approx(8.8)
+    margins, losses = magnets.magnet_indicators([20.0, 120.0], 120.0, -0.11)
+    assert list(margins) == [100.0, 0.0]
+    assert losses[0] == pytest.approx(0.0)
+
+
+def test_collect_falls_back_to_snapshot(monkeypatch, capsys, tmp_path):
     def no_network(*args, **kwargs):
         raise ConnectionError("нет сети")
 
-    monkeypatch.setattr(scrape, "fetch_page", no_network)
+    snapshot = tmp_path / "grades.csv"
+    magnets.save_snapshot(both_sources(), snapshot)
+    monkeypatch.setattr(magnets, "fetch_pdf", no_network)
+    monkeypatch.setattr(magnets, "SNAPSHOT_PATH", snapshot)
+    monkeypatch.setattr(magnets, "load_snapshot", lambda path=snapshot: pd.read_csv(path))
 
-    classes = scrape.scrape(conn=None, use_network=True)
+    grades = magnets.collect(use_network=True)
 
-    assert 155 in set(classes["thermal_class"])
+    assert set(grades["source"]) == {"VAC", "E-Magnets UK"}
     assert "используется сохраненный файл" in capsys.readouterr().out
 
 
-def test_scrape_uses_page_when_available(monkeypatch, tmp_path):
-    monkeypatch.setattr(scrape, "fetch_page", lambda *a, **k: FIXTURE.read_text(encoding="utf-8"))
+def test_collect_uses_both_sources(monkeypatch):
+    monkeypatch.setattr(magnets, "fetch_pdf", lambda url: b"%PDF")
+    monkeypatch.setattr(magnets, "pdf_text", lambda content: VAC_TEXT)
+    monkeypatch.setattr(magnets, "fetch_page", lambda url: EMAGNETS_HTML)
     saved = {}
-    monkeypatch.setattr(scrape, "save_snapshot", lambda classes, path=None: saved.update(n=len(classes)))
+    monkeypatch.setattr(magnets, "save_snapshot", lambda grades, path=None: saved.update(n=len(grades)))
 
-    classes = scrape.scrape(conn=None)
+    grades = magnets.collect()
 
-    assert saved["n"] == len(classes) == 9
+    assert saved["n"] == len(grades) == 14
+
+
+def test_repository_snapshots_are_usable():
+    grades = magnets.load_snapshot()
+    summary, conflicts = magnets.consensus(grades)
+
+    # По полным каталогам источники сходятся по всем классам.
+    assert conflicts.empty
+    assert (summary["sources"] == 2).all()
+    selected = json.loads(magnets.SELECTED_PATH.read_text(encoding="utf-8"))
+
+    assert set(grades["source"]) == {"VAC", "E-Magnets UK"}
+    assert selected["series"] in set(summary["series"])
+    assert selected["sources"] == 2
 
 
 class RecordingConnection:
     """Запоминает строки, переданные в базу."""
 
     def __init__(self):
-        self.rows, self.commits = [], 0
+        self.rows, self.commits, self.batches = [], 0, []
 
     def cursor(self):
         return self
@@ -88,23 +164,40 @@ class RecordingConnection:
     def __exit__(self, *args):
         return False
 
+    def execute(self, sql, params=None):
+        pass
+
     def executemany(self, sql, rows):
         self.rows = list(rows)
+        self.batches.append(self.rows)
 
     def commit(self):
         self.commits += 1
 
 
-def test_save_classes_converts_missing_values():
-    classes = scrape.parse_insulation_classes(FIXTURE.read_text(encoding="utf-8"))
+def test_save_to_db_writes_grades_and_series():
+    summary, _ = magnets.consensus(both_sources())
     conn = RecordingConnection()
 
-    written = scrape.save_classes(conn, classes)
+    magnets.save_to_db(conn, both_sources(), summary)
 
-    assert written == 9 and conn.commits == 1
-    last = conn.rows[-1]
-    assert last[0] == 250 and last[1] is None       # у класса 250 нет буквенного обозначения
-    assert all(row[4] == scrape.SOURCE_URL for row in conn.rows)
+    assert conn.commits == 1
+    assert len(conn.batches) == 2
+    grades_rows, series_rows = conn.batches
+    assert len(grades_rows) == 14
+    assert grades_rows[-1][3] is None            # у E-Magnets UK нет индукции марки
+    assert grades_rows[0][1] == magnets.SOURCES["VAC"]
+    assert len(series_rows) == len(summary)
+
+
+def test_save_selected(tmp_path):
+    summary, _ = magnets.consensus(both_sources())
+    path = tmp_path / "selected.json"
+
+    data = magnets.save_selected(magnets.select_series(summary, 113.6), 113.6, path)
+
+    assert json.loads(path.read_text(encoding="utf-8")) == data
+    assert data["series"] == "H" and "113.6" in data["assumption"]
 
 
 # Реестр признаков

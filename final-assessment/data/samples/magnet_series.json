@@ -1,0 +1,11 @@
+{
+  "series": "H",
+  "tmax_c": 120.0,
+  "alpha_br_pct_per_c": -0.1105,
+  "sources": 2,
+  "assumption": "Марка магнитов стендового двигателя неизвестна. Выбран наименьший класс, подтвержденный двумя каталогами, предел которого выше наибольшей температуры ротора в данных (113.6 °C).",
+  "source_urls": [
+    "https://indico.cern.ch/event/682107/attachments/1560598/2465492/VACODYM-VACOMAX-PD002_2015_en.pdf",
+    "https://e-magnetsuk.com/introduction-to-neodymium-magnets/temperature-ratings/"
+  ]
+}

@@ -15,10 +15,11 @@ import psycopg
 from src.config import SQL_DIR
 from src.db import read_frame, run_sql_file
 
-# Класс изоляции, относительно которого считается запас. Класс обмотки
-# стендового двигателя в описании датасета не указан. Принят класс 155 (F):
-# это наименьший класс, который выше наибольшей температуры обмотки в данных (141 °C).
-INSULATION_CLASS = 155
+# Предельная температура изоляции обмотки, °C. По IEC 60085 номер класса
+# изоляции и есть его предельная температура. Класс обмотки стендового двигателя
+# в описании датасета не указан. Принят класс 155 (F): это наименьший класс,
+# который выше наибольшей температуры обмотки в данных (141 °C).
+INSULATION_LIMIT_C = 155.0
 DEFAULT_STEP_S = 10.0
 
 # Описание признаков: имя, описание, единица, источник, входит ли в модель ротора.
@@ -33,7 +34,9 @@ FEATURES: tuple[tuple[str, str, str, str, bool], ...] = (
     ("mech_power_kw_ewma_300s", "Механическая мощность, среднее за 5 минут", "кВт", "слой features", True),
     ("load_avg_300s", "Средняя механическая мощность за последние 5 минут", "кВт", "оконная функция SQL", False),
     ("winding_rate_c_per_min", "Скорость изменения температуры обмотки за минуту", "°C/мин", "оконная функция SQL", False),
-    ("winding_margin_c", "Запас температуры обмотки до предела класса изоляции", "°C", "справочник с веб-страницы", False),
+    ("winding_margin_c", "Запас температуры обмотки до предела класса изоляции", "°C", "предел класса по IEC 60085", False),
+    ("magnet_margin_c", "Запас температуры ротора до предела магнитов", "°C", "каталоги производителей магнитов", False),
+    ("remanence_loss_pct", "Потеря остаточной индукции магнитов относительно 20 °C", "%", "каталоги производителей магнитов", False),
 )
 FEATURE_NAMES: tuple[str, ...] = tuple(item[0] for item in FEATURES)
 
@@ -65,22 +68,27 @@ def backfill(
     conn: psycopg.Connection,
     profiles: Sequence[int] | None = None,
     step_s: float = DEFAULT_STEP_S,
-    insulation_class: int = INSULATION_CLASS,
+    insulation_limit: float = INSULATION_LIMIT_C,
+    magnet_series: str | None = None,
 ) -> dict[int, int]:
-    """Заполняет историю признаков SQL-функциями. Возвращает число строк по сессиям."""
+    """Заполняет историю признаков SQL-функциями. Возвращает число строк по сессиям.
+
+    magnet_series: температурный класс магнитов из таблицы feature_store.magnet_series.
+    Если не задан, показатели магнитов остаются пустыми.
+    """
     with conn.cursor() as cur:
         if profiles is None:
             cur.execute(
-                "SELECT profile_id, rows_written FROM feature_store.backfill_all(%s, %s)",
-                (step_s, insulation_class),
+                "SELECT profile_id, rows_written FROM feature_store.backfill_all(%s, %s, %s)",
+                (step_s, insulation_limit, magnet_series),
             )
             written = {int(profile): int(rows) for profile, rows in cur.fetchall()}
         else:
             written = {}
             for profile in profiles:
                 cur.execute(
-                    "SELECT feature_store.backfill_session(%s, %s, %s)",
-                    (profile, step_s, insulation_class),
+                    "SELECT feature_store.backfill_session(%s, %s, %s, %s)",
+                    (profile, step_s, insulation_limit, magnet_series),
                 )
                 written[int(profile)] = int(cur.fetchone()[0])
     conn.commit()

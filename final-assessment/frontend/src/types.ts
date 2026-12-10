@@ -8,11 +8,19 @@ export interface SensorStatus {
   alarm: boolean;
 }
 
+export interface MagnetStatus {
+  series: string;
+  tmax_c: number;
+  margin_c: number;
+  remanence_loss_pct: number;
+}
+
 export interface Estimate {
   vehicle_id: string;
   session_id: string | null;
   t_s: number;
   rotor_estimate: number;
+  magnet: MagnetStatus | null;
   model_used: string;
   low_confidence: boolean;
   elapsed_s: number;

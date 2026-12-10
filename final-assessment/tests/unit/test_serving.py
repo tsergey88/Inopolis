@@ -357,3 +357,21 @@ def test_synthetic_vehicle_is_outside_training_data(engine):
 
     assert not {"i_d", "i_q", "u_d", "u_q"} & set(stream[0])
     assert synthetic_error > 2 * real_error
+
+
+def test_magnet_status_in_estimate(engine, messages):
+    """Показатели магнитов считаются по оценке ротора и выбранному классу магнитов."""
+    results = run(engine, messages[:5])
+    magnet = results[-1]["magnet"]
+
+    assert engine.magnets is not None
+    assert magnet["series"] == engine.magnets["series"]
+    assert magnet["margin_c"] == pytest.approx(engine.magnets["tmax_c"] - results[-1]["rotor_estimate"])
+    expected_loss = -engine.magnets["alpha_br_pct_per_c"] * (results[-1]["rotor_estimate"] - 20.0)
+    assert magnet["remanence_loss_pct"] == pytest.approx(expected_loss)
+
+
+def test_magnet_status_without_catalog_data(engine):
+    bare = Engine(models=engine.models, card=engine.card, magnets=None)
+
+    assert bare.magnet_status(80.0) is None

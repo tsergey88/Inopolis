@@ -16,14 +16,17 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping
 
-from src.config import STATOR_TARGETS
+from src.config import PROJECT_ROOT, STATOR_TARGETS
 from src.features.build import FeatureState
 from src.models.runtime import MODELS_DIR, OnnxPredictor, load_card, load_models
 from src.models.sensor_check import SensorCheck
+
+MAGNETS_PATH = PROJECT_ROOT / "data" / "samples" / "magnet_series.json"
 
 MAIN_MODEL = "rotor_pm"
 FALLBACK_MODEL = "rotor_pm_fallback"
@@ -71,6 +74,7 @@ class Engine:
 
     models: dict[str, OnnxPredictor]
     card: dict[str, Any]
+    magnets: dict[str, Any] | None = None
     thresholds: dict[str, float] = field(init=False)
     residual_tau_s: dict[str, float] = field(init=False)
 
@@ -84,7 +88,22 @@ class Engine:
     @classmethod
     def load(cls, models_dir: Path = MODELS_DIR) -> "Engine":
         """Загружает модели с проверкой контрольных сумм и контрольных примеров."""
-        return cls(models=load_models(models_dir), card=load_card(models_dir))
+        magnets = None
+        if MAGNETS_PATH.exists():
+            magnets = json.loads(MAGNETS_PATH.read_text(encoding="utf-8"))
+        return cls(models=load_models(models_dir), card=load_card(models_dir), magnets=magnets)
+
+    def magnet_status(self, rotor_c: float) -> dict[str, Any] | None:
+        """Запас до предела магнитов и потеря остаточной индукции по оценке ротора."""
+        if not self.magnets:
+            return None
+        tmax, alpha = self.magnets["tmax_c"], self.magnets["alpha_br_pct_per_c"]
+        return {
+            "series": self.magnets["series"],
+            "tmax_c": tmax,
+            "margin_c": tmax - rotor_c,
+            "remanence_loss_pct": -alpha * (rotor_c - 20.0),
+        }
 
     def new_state(self) -> VehicleState:
         """Состояние для автомобиля, от которого еще не было отсчетов."""
@@ -156,11 +175,13 @@ class Engine:
 
         model_used = FALLBACK_MODEL if sensor_alarm else MAIN_MODEL
         elapsed = t_s - state.first_t
+        rotor_estimate = self.models[model_used].predict_one(features)
         result = {
             "vehicle_id": sample.get("vehicle_id", ""),
             "session_id": session_id,
             "t_s": t_s,
-            "rotor_estimate": self.models[model_used].predict_one(features),
+            "rotor_estimate": rotor_estimate,
+            "magnet": self.magnet_status(rotor_estimate),
             "model_used": model_used,
             "low_confidence": bool(sensor_alarm or elapsed < WARMUP_S),
             "elapsed_s": elapsed,
