@@ -10,6 +10,7 @@ from typing import Any, Sequence
 
 import numpy as np
 import pandas as pd
+from numpy.typing import ArrayLike
 from scipy import stats
 from sklearn.base import RegressorMixin, clone
 from sklearn.compose import TransformedTargetRegressor
@@ -20,10 +21,12 @@ from sklearn.neural_network import MLPRegressor
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
+from src.config import SEED
 from src.features.build import ewma_batch, ewma_name
 
 N_SPLITS = 5
-SEED = 42
+# Для обучения берется каждый десятый отсчет сессии (шаг 5 с), см. thin.
+THIN_EVERY = 10
 
 MODEL_TITLES = {
     "ridge": "Линейная регрессия с регуляризацией",
@@ -33,7 +36,7 @@ MODEL_TITLES = {
 }
 
 
-def thin(data: pd.DataFrame, every: int = 10) -> pd.DataFrame:
+def thin(data: pd.DataFrame, every: int = THIN_EVERY) -> pd.DataFrame:
     """Оставляет каждую every-ю строку сессии.
 
     Соседние отсчеты отличаются на доли градуса и почти не добавляют
@@ -94,15 +97,21 @@ PARAM_SPACES: dict[str, dict[str, Sequence[Any]]] = {
 N_ITER = {"ridge": 15, "rf": 8, "hgb": 12, "mlp": 8}
 
 
+# Адрес гиперпараметра внутри составной модели. Префиксы повторяют имена шагов,
+# которые make_pipeline дает по имени класса в нижнем регистре, и обертку
+# TransformedTargetRegressor (regressor__). При изменении build_model их нужно поправить.
+PARAM_PREFIXES = {
+    "linear": "linearregression__",
+    "ridge": "ridge__",
+    "rf": "",
+    "hgb": "",
+    "mlp": "regressor__mlpregressor__",
+}
+
+
 def _search_params(name: str, space: dict[str, Sequence[Any]]) -> dict[str, Sequence[Any]]:
     """Переводит имена гиперпараметров в адреса внутри составной модели."""
-    prefix = {
-        "ridge": "ridge__",
-        "rf": "",
-        "hgb": "",
-        "mlp": "regressor__mlpregressor__",
-    }[name]
-    return {prefix + key: list(values) for key, values in space.items()}
+    return {PARAM_PREFIXES[name] + key: list(values) for key, values in space.items()}
 
 
 def tune(
@@ -118,15 +127,19 @@ def tune(
     """Случайный поиск гиперпараметров с перекрестной проверкой по сессиям.
 
     Возвращает лучшие гиперпараметры и таблицу всех проверенных сочетаний.
-    Критерий выбора: средняя абсолютная ошибка.
+    Критерий выбора: средняя абсолютная ошибка. Для модели без пространства
+    поиска в PARAM_SPACES его нужно передать в space.
     """
-    space = space or PARAM_SPACES[name]
+    if space is None:
+        if name not in PARAM_SPACES:
+            raise ValueError(f"Для модели {name} нет пространства поиска: передайте space")
+        space = PARAM_SPACES[name]
     grid = _search_params(name, space)
     total = int(np.prod([len(values) for values in grid.values()]))
     search = RandomizedSearchCV(
         build_model(name),
         grid,
-        n_iter=min(n_iter or N_ITER[name], total),
+        n_iter=min(n_iter or N_ITER.get(name, total), total),
         scoring="neg_mean_absolute_error",
         cv=GroupKFold(n_splits=n_splits),
         n_jobs=n_jobs,
@@ -161,7 +174,7 @@ def oof_predictions(
     )
 
 
-def session_mae(profile_id, y_true, y_pred) -> pd.Series:
+def session_mae(profile_id: ArrayLike, y_true: ArrayLike, y_pred: ArrayLike) -> pd.Series:
     """Средняя абсолютная ошибка по каждой сессии."""
     frame = pd.DataFrame(
         {

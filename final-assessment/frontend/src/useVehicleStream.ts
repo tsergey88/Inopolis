@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
+import { API_URL } from "./api";
 import type { ConnectionState, Estimate } from "./types";
 
-export const API_URL: string = import.meta.env.VITE_API_URL ?? "http://localhost:8000";
 // Сколько последних отсчетов держать на графике.
 const MAX_POINTS = 720;
 // Как часто перерисовывать экран. Сообщения могут приходить десятки раз

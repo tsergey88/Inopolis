@@ -61,7 +61,9 @@ def test_apply_split_separates_rows():
 
 
 def test_feature_sets_are_nested():
-    assert set(FEATURE_SETS["instant"]) < set(FEATURE_SETS["ewma"]) < set(FEATURE_SETS["ewma_stator"])
+    assert (
+        set(FEATURE_SETS["instant"]) < set(FEATURE_SETS["ewma"]) < set(FEATURE_SETS["ewma_stator"])
+    )
     assert FEATURE_SETS["ewma"] == feature_names()
     # Целевая переменная в признаки не попадает.
     assert all("pm" != name for names in FEATURE_SETS.values() for name in names)

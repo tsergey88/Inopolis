@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
+import { API_URL } from "./api";
 import type { VehicleInfo } from "./types";
-import { API_URL } from "./useVehicleStream";
 
 const REFRESH_MS = 5000;
 

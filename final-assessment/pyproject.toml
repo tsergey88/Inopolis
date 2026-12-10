@@ -4,6 +4,10 @@ markers = [
     "integration: тесты, которым нужны запущенные PostgreSQL, Kafka и Redis",
 ]
 
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+
 [tool.coverage.run]
 source = ["src", "api", "streaming"]
 omit = ["src/data/download.py"]

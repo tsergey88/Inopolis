@@ -29,11 +29,12 @@ import json
 import time
 import uuid
 from dataclasses import dataclass
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 from pydantic import ValidationError
 
-from src.serving.schemas import Sample
+from src.db import connect
+from src.serving.schemas import StreamSample
 from streaming.config import (
     DEAD_LETTER_TOPIC,
     TELEMETRY_TOPIC,
@@ -71,9 +72,13 @@ def route(
     telemetry_topic: str = TELEMETRY_TOPIC,
     dead_letter_topic: str = DEAD_LETTER_TOPIC,
 ) -> str:
-    """Выбирает тему для сообщения: исправные в основную, остальные в отдельную."""
+    """Выбирает тему для сообщения: исправные в основную, остальные в отдельную.
+
+    Проверка та же, что в обработчике потока, поэтому сообщение, которое он
+    не примет (например, без идентификатора сессии), сразу уходит в отдельную тему.
+    """
     try:
-        Sample.model_validate(message)
+        StreamSample.model_validate(message)
     except ValidationError:
         return dead_letter_topic
     return telemetry_topic
@@ -81,6 +86,8 @@ def route(
 
 @dataclass
 class DeliveryStats:
+    """Счетчики отправки: поставлено в очередь, доставлено, не доставлено, в отдельную тему."""
+
     sent: int = 0
     delivered: int = 0
     failed: int = 0
@@ -103,6 +110,7 @@ class TelemetryProducer:
 
     @classmethod
     def connect(cls, bootstrap: str | None = None, **topics: str) -> "TelemetryProducer":
+        """Создает producer с клиентом Kafka; topics переопределяют имена тем."""
         from confluent_kafka import Producer
 
         return cls(Producer(producer_config(bootstrap or kafka_bootstrap())), **topics)
@@ -142,7 +150,7 @@ def replay(
     producer: TelemetryProducer,
     messages: Iterable[dict[str, Any]],
     speed: float = 1.0,
-    sleep=time.sleep,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> DeliveryStats:
     """Отправляет сообщения с исходными интервалами времени, ускоренными в speed раз.
 
@@ -164,21 +172,30 @@ def replay(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Имитатор автомобиля: поток сигналов в Kafka")
-    source = parser.add_mutually_exclusive_group(required=True)
-    source.add_argument("--profile", type=int, help="номер сессии из PostgreSQL")
-    source.add_argument("--sample", action="store_true", help="пример сессии из data/samples")
-    source.add_argument(
-        "--synthetic", action="store_true",
+    source_group = parser.add_mutually_exclusive_group(required=True)
+    source_group.add_argument("--profile", type=int, help="номер сессии из PostgreSQL")
+    source_group.add_argument("--sample", action="store_true", help="пример сессии из data/samples")
+    source_group.add_argument(
+        "--synthetic",
+        action="store_true",
         help="синтетические данные упрощенной модели: другой двигатель, не из датасета",
     )
     parser.add_argument("--vehicle", default=None, help="идентификатор автомобиля")
-    parser.add_argument("--speed", type=float, default=1.0, help="ускорение времени, 0 без пауз")
-    parser.add_argument("--limit", type=int, default=None, help="отправить не больше отсчетов")
+    parser.add_argument("--speed", type=float, default=1.0, help="ускорение времени; 0: без пауз")
+    parser.add_argument(
+        "--limit", type=int, default=None, help="наибольшее число отправляемых отсчетов"
+    )
     parser.add_argument("--fault-sensor", default=None, help="датчик с неисправностью")
     parser.add_argument("--fault-kind", default="offset", help="offset, stuck или drift")
     parser.add_argument("--fault-start", type=float, default=600.0, help="начало неисправности, с")
-    parser.add_argument("--fault-magnitude", type=float, default=15.0, help="величина неисправности")
-    parser.add_argument("--description", default=None, help="описание для интерфейса, по умолчанию составляется само")
+    parser.add_argument(
+        "--fault-magnitude", type=float, default=15.0, help="величина неисправности"
+    )
+    parser.add_argument(
+        "--description",
+        default=None,
+        help="описание для интерфейса, по умолчанию составляется само",
+    )
     args = parser.parse_args()
 
     if args.sample:
@@ -188,8 +205,6 @@ def main() -> None:
         frame, default_vehicle = load_synthetic(), "sim-synthetic"
         source, role = "синтетические данные упрощенной тепловой модели", "synthetic"
     else:
-        from src.db import connect
-
         with connect() as conn:
             frame = load_session(conn, args.profile)
         default_vehicle = f"sim-{args.profile}"
@@ -206,7 +221,10 @@ def main() -> None:
     bootstrap = kafka_bootstrap()
     ensure_topics(bootstrap)
     producer = TelemetryProducer.connect(bootstrap)
-    print(f"Автомобиль {vehicle_id}, сессия {session_id}, отсчетов {len(frame)}, скорость x{args.speed:g}")
+    print(
+        f"Автомобиль {vehicle_id}, сессия {session_id}, отсчетов {len(frame)}, "
+        f"скорость x{args.speed:g}"
+    )
     description = args.description or describe(source, len(frame), args.speed, fault, role)
     print(description)
     stats = replay(

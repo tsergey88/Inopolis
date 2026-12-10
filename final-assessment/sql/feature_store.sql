@@ -17,9 +17,6 @@ CREATE TABLE IF NOT EXISTS feature_store.feature_registry (
     updated_at     TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
--- Таблица прежней версии хранилища, удаляется при обновлении существующей базы.
-DROP TABLE IF EXISTS feature_store.insulation_classes;
-
 -- Свойства марок неодимовых магнитов из каталогов производителей.
 -- Заполняется скриптом src/feature_store/magnets.py.
 CREATE TABLE IF NOT EXISTS feature_store.magnet_grades (
@@ -62,20 +59,14 @@ CREATE TABLE IF NOT EXISTS feature_store.thermal_state (
     winding_rate_c_per_min   DOUBLE PRECISION NOT NULL,
     -- запас обмотки до предела класса изоляции по IEC 60085
     winding_margin_c         DOUBLE PRECISION,
+    -- Показатели магнитов по каталогам производителей. Считаются по измеренной
+    -- на стенде температуре ротора, поэтому в модель не входят: это ее цель.
+    -- В сервисе те же показатели считаются по оценке модели.
+    magnet_margin_c          DOUBLE PRECISION,
+    remanence_loss_pct       DOUBLE PRECISION,
     created_at               TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (entity_id, event_time_s)
 );
-
--- Показатели магнитов по каталогам производителей. Считаются по измеренной
--- на стенде температуре ротора, поэтому в модель не входят: это ее цель.
--- В сервисе те же показатели считаются по оценке модели.
-ALTER TABLE feature_store.thermal_state
-    ADD COLUMN IF NOT EXISTS magnet_margin_c DOUBLE PRECISION,
-    ADD COLUMN IF NOT EXISTS remanence_loss_pct DOUBLE PRECISION;
-
--- Прежние версии функций с другими параметрами.
-DROP FUNCTION IF EXISTS feature_store.backfill_all(DOUBLE PRECISION, INTEGER);
-DROP FUNCTION IF EXISTS feature_store.backfill_session(INTEGER, DOUBLE PRECISION, INTEGER);
 
 -- Заполняет историю признаков для одной сессии.
 -- p_step_s             шаг сетки времени в секундах
@@ -186,9 +177,7 @@ AS $$
 $$;
 
 -- Последние значения по каждой сущности: источник для оперативного хранилища.
--- Представление пересоздается, потому что набор столбцов истории мог измениться.
-DROP VIEW IF EXISTS feature_store.latest;
-CREATE VIEW feature_store.latest AS
+CREATE OR REPLACE VIEW feature_store.latest AS
 SELECT DISTINCT ON (entity_id) *
 FROM feature_store.thermal_state
 ORDER BY entity_id, event_time_s DESC;

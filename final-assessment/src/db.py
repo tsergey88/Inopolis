@@ -11,6 +11,9 @@ import psycopg
 
 from src.config import get_db_settings
 
+# Размер куска при передаче данных через COPY: 1 МиБ.
+COPY_CHUNK_BYTES = 1 << 20
+
 
 def connect() -> psycopg.Connection:
     """Открывает подключение с параметрами из окружения."""
@@ -50,7 +53,7 @@ def copy_frame(
     column_list = ", ".join(columns)
     with conn.cursor() as cur:
         with cur.copy(f"COPY {table} ({column_list}) FROM STDIN WITH (FORMAT csv)") as copy:
-            while chunk := buffer.read(1 << 20):
+            while chunk := buffer.read(COPY_CHUNK_BYTES):
                 copy.write(chunk)
     return len(df)
 

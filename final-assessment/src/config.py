@@ -7,10 +7,17 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from dotenv import load_dotenv
+from psycopg.conninfo import make_conninfo
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 SQL_DIR = PROJECT_ROOT / "sql"
 RAW_DATA_DIR = PROJECT_ROOT / "data" / "raw"
+# Выбранный класс магнитов ротора: его пишет обновление хранилища признаков,
+# а читает сервис, чтобы считать показатели магнитов по оценке ротора.
+MAGNET_SERIES_PATH = PROJECT_ROOT / "data" / "samples" / "magnet_series.json"
+
+# Зерно генераторов случайных чисел: разбиение, подбор гиперпараметров, бутстреп.
+SEED = 42
 
 load_dotenv(PROJECT_ROOT / ".env")
 
@@ -27,9 +34,13 @@ class DbSettings:
 
     @property
     def conninfo(self) -> str:
-        return (
-            f"host={self.host} port={self.port} dbname={self.dbname} "
-            f"user={self.user} password={self.password}"
+        """Строка подключения; значения с пробелами и кавычками экранируются."""
+        return make_conninfo(
+            host=self.host,
+            port=self.port,
+            dbname=self.dbname,
+            user=self.user,
+            password=self.password,
         )
 
 
@@ -37,6 +48,7 @@ def get_db_settings() -> DbSettings:
     """Читает параметры подключения из переменных окружения."""
     return DbSettings(
         host=os.getenv("POSTGRES_HOST", "localhost"),
+        # 5440: порт, на который PostgreSQL проброшен в docker-compose.yml.
         port=int(os.getenv("POSTGRES_PORT", "5440")),
         dbname=os.getenv("POSTGRES_DB", "motor"),
         user=os.getenv("POSTGRES_USER", "motor"),
@@ -44,10 +56,14 @@ def get_db_settings() -> DbSettings:
     )
 
 
+def get_redis_url() -> str:
+    """Адрес Redis из переменной REDIS_URL. Пустая строка: Redis не используется."""
+    return os.getenv("REDIS_URL", "")
+
+
 # Датасет записан с частотой 2 Гц: одна строка на полсекунды.
 SAMPLE_PERIOD_S = 0.5
 
-# Сигналы исходного файла measures_v2.csv.
 RAW_SIGNALS: tuple[str, ...] = (
     "u_q",
     "coolant",
@@ -78,7 +94,7 @@ TARGET_ROTOR = "pm"
 STATOR_TARGETS: tuple[str, ...] = ("stator_winding", "stator_tooth", "stator_yoke")
 
 # Грубые физические границы сигналов. Значение вне границ считается сбоем измерения.
-# Границы намеренно широкие, уточняются по результатам разведочного анализа.
+# Границы широкие: они отсеивают только явные сбои, а не редкие режимы работы.
 PHYSICAL_LIMITS: dict[str, tuple[float, float]] = {
     "ambient": (-50.0, 100.0),
     "coolant": (-50.0, 150.0),

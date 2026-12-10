@@ -17,6 +17,9 @@ import pandas as pd
 
 from src.config import RAW_COLUMNS, SAMPLE_PERIOD_S
 
+# Наибольшие обороты синтетического двигателя, об/мин.
+MAX_SPEED_RPM = 6000.0
+
 
 def _first_order(target: np.ndarray, tau_s: float, start: float) -> np.ndarray:
     """Инерционное звено первого порядка: выход плавно идет к target."""
@@ -39,7 +42,7 @@ def generate_session(profile_id: int, n_rows: int, seed: int = 0) -> pd.DataFram
     i = 0
     while i < n_rows:
         length = int(rng.integers(60, 600))
-        speed[i : i + length] = rng.uniform(0.0, 6000.0)
+        speed[i : i + length] = rng.uniform(0.0, MAX_SPEED_RPM)
         torque[i : i + length] = rng.uniform(-150.0, 250.0)
         i += length
     speed = _first_order(speed, 5.0, speed[0])
@@ -48,9 +51,9 @@ def generate_session(profile_id: int, n_rows: int, seed: int = 0) -> pd.DataFram
     # Электрические величины: ток по оси q пропорционален моменту,
     # ток по оси d растет по модулю с оборотами (ослабление поля).
     i_q = torque * 1.1
-    i_d = -speed / 6000.0 * 120.0
-    u_q = speed / 6000.0 * 130.0 + i_q * 0.02
-    u_d = -speed / 6000.0 * i_q * 0.4
+    i_d = -speed / MAX_SPEED_RPM * 120.0
+    u_q = speed / MAX_SPEED_RPM * 130.0 + i_q * 0.02
+    u_d = -speed / MAX_SPEED_RPM * i_q * 0.4
 
     ambient = 24.0 + rng.normal(0.0, 0.3, n_rows).cumsum() * 0.01
     coolant = np.full(n_rows, rng.uniform(20.0, 60.0))
@@ -79,7 +82,6 @@ def generate_session(profile_id: int, n_rows: int, seed: int = 0) -> pd.DataFram
             "torque": torque,
         }
     )
-    # Небольшой шум измерений.
     frame += rng.normal(0.0, 0.05, frame.shape)
     frame["profile_id"] = profile_id
     return frame[list(RAW_COLUMNS)]

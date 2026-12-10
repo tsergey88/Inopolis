@@ -10,7 +10,8 @@ import { ResidualChart, RotorChart } from "./components/Charts";
 import { SensorCard } from "./components/SensorCard";
 import { StatCard } from "./components/StatCard";
 import { VehiclePicker } from "./components/VehiclePicker";
-import { SENSOR_ORDER, SENSOR_TITLES, type ConnectionState } from "./types";
+import { formatNumber, formatSigned } from "./format";
+import { SENSOR_ORDER, SENSOR_TITLES, type ConnectionState, type Estimate } from "./types";
 import { useVehicleStream } from "./useVehicleStream";
 import { useVehicles } from "./useVehicles";
 
@@ -20,9 +21,9 @@ const CONNECTION: Record<ConnectionState, { label: string; color: "success" | "w
   closed: { label: "Нет связи с сервисом", color: "default" },
 };
 
-const MODEL_TITLES: Record<string, string> = {
-  rotor_pm: "Основная",
-  rotor_pm_fallback: "Резервная",
+const MODELS: Record<string, { title: string; note: string }> = {
+  rotor_pm: { title: "Основная", note: "с датчиками статора" },
+  rotor_pm_fallback: { title: "Резервная", note: "без датчиков статора" },
 };
 
 const grid = (columns: string) => ({
@@ -31,6 +32,37 @@ const grid = (columns: string) => ({
   gridTemplateColumns: { xs: "1fr", md: columns },
 });
 
+/** Подпись к оценке ротора: запас до предела магнитов или время сессии. */
+function rotorNote(estimate: Estimate): string {
+  const magnet = estimate.magnet;
+  if (!magnet) return `время сессии ${formatNumber(estimate.t_s / 60)} мин`;
+  const margin =
+    magnet.margin_c >= 0
+      ? `до предела магнитов ${formatNumber(magnet.margin_c, 0)} °C`
+      : `выше предела магнитов на ${formatNumber(-magnet.margin_c, 0)} °C`;
+  return `${margin}, потеря индукции ${formatNumber(magnet.remanence_loss_pct)} %`;
+}
+
+/** Подпись к измерению на стенде: ошибка оценки, если измерение есть. */
+function referenceNote(estimate: Estimate): string {
+  if (estimate.reference_pm === null) return "в автомобиле недоступно";
+  const estimateError = estimate.rotor_estimate - estimate.reference_pm;
+  return `ошибка оценки ${formatSigned(estimateError)} °C`;
+}
+
+/** Подпись к точности оценки: почему она пониженная или что история накоплена. */
+function accuracyNote(estimate: Estimate): string {
+  if (estimate.sensor_alarm) return "сработала проверка датчика";
+  return estimate.warmup_left_s > 0 ? "накопление истории" : "история накоплена";
+}
+
+/** Текст предупреждения о сработавшей проверке датчика. */
+function sensorAlarmText(estimate: Estimate): string {
+  const title = estimate.suspect_sensor ? SENSOR_TITLES[estimate.suspect_sensor] : undefined;
+  const readings = title ? `Показания датчика «${title}»` : "Показания одного из датчиков статора";
+  return `${readings} расходятся с прогнозом. Оценку ротора дает резервная модель без датчиков статора, она менее точна.`;
+}
+
 export default function App() {
   const { vehicles, refresh } = useVehicles();
   const [chosen, setChosen] = useState<string | null>(null);
@@ -38,9 +70,7 @@ export default function App() {
   const selected = vehicles.find((item) => item.vehicle_id === chosen) ?? vehicles[0] ?? null;
   const vehicleId = selected?.vehicle_id ?? null;
   const { state, points, latest } = useVehicleStream(vehicleId);
-
-  const error = latest && latest.reference_pm !== null ? latest.rotor_estimate - latest.reference_pm : null;
-  const warmupLeft = latest ? Math.max(0, 1200 - latest.elapsed_s) : 0;
+  const model = latest ? MODELS[latest.model_used] : undefined;
 
   return (
     <>
@@ -68,79 +98,45 @@ export default function App() {
         {vehicleId && !latest && (
           <Alert severity="info">Автомобиль {vehicleId} выбран, новых данных от него пока нет.</Alert>
         )}
-        {latest?.sensor_alarm && (
-          <Alert severity="error">
-            Показания датчика «{SENSOR_TITLES[latest.suspect_sensor ?? ""] ?? "статора"}» расходятся с прогнозом.
-            Оценка ротора считается резервной моделью без датчиков статора и менее точна.
-          </Alert>
-        )}
+        {latest?.sensor_alarm && <Alert severity="error">{sensorAlarmText(latest)}</Alert>}
         {latest?.magnet?.warning && (
           <Alert severity="warning">
-            Магниты ротора близко к пределу: запас по оценке {latest.magnet.margin_c.toFixed(0)} °C при пороге{" "}
-            {latest.magnet.warning_margin_c.toFixed(0)} °C. Порог складывается из двух частей:{" "}
-            {latest.magnet.time_reserve_c.toFixed(0)} °C резерва, чтобы успеть снизить нагрузку (даже при самом
-            быстром нагреве в данных это больше 5 минут), и {latest.magnet.error_allowance_c.toFixed(0)} °C
-            поправки на ошибку оценки: на горячем роторе модель занижает температуру.
+            Магниты ротора близки к пределу: запас по оценке {formatNumber(latest.magnet.margin_c, 0)} °C при пороге{" "}
+            {formatNumber(latest.magnet.warning_margin_c, 0)} °C. Порог складывается из{" "}
+            {formatNumber(latest.magnet.time_reserve_c, 0)} °C резерва, чтобы успеть снизить нагрузку: даже при самом
+            быстром нагреве в данных это больше 5 минут. Еще {formatNumber(latest.magnet.error_allowance_c, 0)} °C
+            добавлены на ошибку оценки: на горячем роторе модель занижает температуру.
           </Alert>
         )}
         {latest && !latest.sensor_alarm && latest.low_confidence && (
           <Alert severity="warning">
             Идет накопление истории после подключения: оценка менее точна еще примерно{" "}
-            {Math.ceil(warmupLeft / 60)} мин.
+            {Math.ceil(latest.warmup_left_s / 60)} мин.
           </Alert>
         )}
 
         <Box sx={grid("repeat(4, 1fr)")}>
           <StatCard
             title="Оценка температуры ротора"
-            value={latest ? latest.rotor_estimate.toFixed(1) : "-"}
+            value={latest ? formatNumber(latest.rotor_estimate) : "-"}
             unit="°C"
-            note={
-              !latest
-                ? undefined
-                : latest.magnet
-                  ? (latest.magnet.margin_c >= 0
-                      ? `до предела магнитов ${latest.magnet.margin_c.toFixed(0)} °C`
-                      : `выше предела магнитов на ${(-latest.magnet.margin_c).toFixed(0)} °C`) +
-                    `, потеря индукции ${latest.magnet.remanence_loss_pct.toFixed(1)} %`
-                  : `время сессии ${(latest.t_s / 60).toFixed(1)} мин`
-            }
+            note={latest ? rotorNote(latest) : undefined}
           />
           <StatCard
             title="Измерение на стенде"
-            value={latest && latest.reference_pm !== null ? latest.reference_pm.toFixed(1) : "-"}
+            value={latest && latest.reference_pm !== null ? formatNumber(latest.reference_pm) : "-"}
             unit="°C"
-            note={
-              error !== null
-                ? `ошибка оценки ${error >= 0 ? "+" : ""}${error.toFixed(1)} °C`
-                : latest
-                  ? "в автомобиле недоступно"
-                  : undefined
-            }
+            note={latest ? referenceNote(latest) : undefined}
           />
           <StatCard
             title="Модель"
-            value={latest ? MODEL_TITLES[latest.model_used] ?? latest.model_used : "-"}
-            note={
-              !latest
-                ? undefined
-                : latest.model_used === "rotor_pm_fallback"
-                  ? "без датчиков статора"
-                  : "с датчиками статора"
-            }
+            value={latest ? (model?.title ?? latest.model_used) : "-"}
+            note={model?.note}
           />
           <StatCard
             title="Точность оценки"
             value={latest ? (latest.low_confidence ? "Пониженная" : "Обычная") : "-"}
-            note={
-              !latest
-                ? undefined
-                : latest.sensor_alarm
-                  ? "сработала проверка датчика"
-                  : warmupLeft > 0
-                    ? "накопление истории"
-                    : "история накоплена"
-            }
+            note={latest ? accuracyNote(latest) : undefined}
           />
         </Box>
 

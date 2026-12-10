@@ -6,6 +6,7 @@ import LinearProgress from "@mui/material/LinearProgress";
 import Paper from "@mui/material/Paper";
 import Stack from "@mui/material/Stack";
 import Typography from "@mui/material/Typography";
+import { formatNumber, formatSigned } from "../format";
 import type { SensorStatus } from "../types";
 
 interface Props {
@@ -14,7 +15,7 @@ interface Props {
   suspect: boolean;
 }
 
-const format = (value: number | undefined) => (value === undefined ? "-" : value.toFixed(1));
+const format = (value: number | undefined) => (value === undefined ? "-" : formatNumber(value));
 
 /** Состояние одного датчика статора: показание, прогноз и расхождение относительно порога. */
 export function SensorCard({ title, status, suspect }: Props) {
@@ -31,7 +32,7 @@ export function SensorCard({ title, status, suspect }: Props) {
             size="small"
             color="error"
             icon={<ErrorOutlineIcon />}
-            label={suspect ? "Подозрение на датчик" : "Расхождение"}
+            label={suspect ? "Вероятная неисправность" : "Расхождение"}
           />
         ) : (
           <Chip size="small" color="success" variant="outlined" icon={<CheckCircleOutlineIcon />} label="В норме" />
@@ -55,7 +56,7 @@ export function SensorCard({ title, status, suspect }: Props) {
             Расхождение
           </Typography>
           <Typography sx={{ fontVariantNumeric: "tabular-nums" }}>
-            {status ? `${status.residual >= 0 ? "+" : ""}${status.residual.toFixed(1)}` : "-"} °C
+            {status ? formatSigned(status.residual) : "-"} °C
           </Typography>
         </Box>
       </Box>

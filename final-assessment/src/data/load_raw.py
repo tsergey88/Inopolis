@@ -7,6 +7,7 @@ from pathlib import Path
 import psycopg
 
 from src.config import RAW_COLUMNS
+from src.db import COPY_CHUNK_BYTES
 
 
 def validate_header(path: Path) -> list[str]:
@@ -24,8 +25,7 @@ def validate_header(path: Path) -> list[str]:
         missing = sorted(expected - actual)
         extra = sorted(actual - expected)
         raise ValueError(
-            f"Неожиданный заголовок файла {path.name}: "
-            f"не хватает {missing}, лишние {extra}"
+            f"Неожиданный заголовок файла {path.name}: не хватает {missing}, лишние {extra}"
         )
     return header
 
@@ -44,11 +44,10 @@ def load_csv(conn: psycopg.Connection, path: Path, truncate: bool = True) -> int
         if truncate:
             cur.execute("TRUNCATE raw.measurements RESTART IDENTITY")
         copy_sql = (
-            f"COPY raw.measurements ({column_list}) "
-            "FROM STDIN WITH (FORMAT csv, HEADER true)"
+            f"COPY raw.measurements ({column_list}) FROM STDIN WITH (FORMAT csv, HEADER true)"
         )
         with path.open("rb") as file, cur.copy(copy_sql) as copy:
-            while chunk := file.read(1 << 20):
+            while chunk := file.read(COPY_CHUNK_BYTES):
                 copy.write(chunk)
         cur.execute("SELECT count(*) FROM raw.measurements")
         total = cur.fetchone()[0]

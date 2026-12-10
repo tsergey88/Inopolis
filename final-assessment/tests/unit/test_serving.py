@@ -6,21 +6,15 @@ import numpy as np
 import pytest
 
 from src.features.build import FeatureState, derived_from_magnitudes, derived_signals
-from src.models.sensor_check import SensorCheck
 from src.serving.engine import FALLBACK_MODEL, MAIN_MODEL, WARMUP_S, Engine, VehicleState
-from src.serving.state import InferenceService, InMemoryStateStore, RedisStateStore
+from src.serving.state import (
+    BufferedStateStore,
+    InferenceService,
+    InMemoryStateStore,
+    RedisStateStore,
+)
 from streaming.simulator import Fault, apply_fault, load_sample, to_messages
-
-
-@pytest.fixture(scope="module")
-def engine() -> Engine:
-    return Engine.load()
-
-
-@pytest.fixture(scope="module")
-def messages() -> list[dict]:
-    """Сорок минут реальной сессии, каждый десятый отсчет."""
-    return list(to_messages(load_sample(), "car-1"))[::10]
+from tests.fakes import FakeRedis
 
 
 def run(engine: Engine, stream: list[dict]) -> list[dict]:
@@ -29,7 +23,14 @@ def run(engine: Engine, stream: list[dict]) -> list[dict]:
 
 
 def test_derived_from_magnitudes_matches_dq_formulas():
-    dq = {"i_d": -30.0, "i_q": 40.0, "u_d": 60.0, "u_q": 80.0, "motor_speed": -2000.0, "torque": 55.0}
+    dq = {
+        "i_d": -30.0,
+        "i_q": 40.0,
+        "u_d": 60.0,
+        "u_q": 80.0,
+        "motor_speed": -2000.0,
+        "torque": 55.0,
+    }
     from_dq = derived_signals(dq)
     from_magnitudes = derived_from_magnitudes(
         {"i_s": 50.0, "u_s": 100.0, "motor_speed": -2000.0, "torque": 55.0}
@@ -60,8 +61,12 @@ def test_low_confidence_during_warmup(engine, messages):
 
     assert results[0]["low_confidence"]
     assert results[0]["elapsed_s"] == 0.0
+    assert results[0]["warmup_left_s"] == WARMUP_S
     late = [r for r in results if r["elapsed_s"] >= WARMUP_S]
     assert late and not any(r["low_confidence"] for r in late)
+    assert all(r["warmup_left_s"] == 0.0 for r in late)
+    early = [r for r in results if r["elapsed_s"] < WARMUP_S]
+    assert all(r["warmup_left_s"] == WARMUP_S - r["elapsed_s"] for r in early)
 
 
 def test_sensor_fault_switches_to_fallback_model(engine):
@@ -100,6 +105,16 @@ def test_time_going_backwards_starts_new_session(engine, messages):
     assert restarted["elapsed_s"] == 0.0
 
 
+def test_repeated_sample_without_session_id_is_skipped(engine, messages):
+    """Без идентификатора сессии повтор отсчета с тем же временем тоже пропускается."""
+    service = InferenceService(engine, InMemoryStateStore())
+    for message in messages[:10]:
+        service.handle(message)
+
+    assert service.handle(messages[9]) is None
+    assert service.handle(messages[10])["elapsed_s"] == messages[10]["t_s"]
+
+
 def test_vehicles_do_not_share_state(engine, messages):
     service = InferenceService(engine, InMemoryStateStore())
     for message in messages[:100]:
@@ -127,43 +142,12 @@ def test_state_roundtrip_gives_same_answers(engine, messages):
     )
 
 
-def test_sensor_check_roundtrip():
-    check = SensorCheck(threshold=2.0, tau_s=30.0)
-    check.update(50.0, 49.0, 0.0)
-
-    restored = SensorCheck.from_dict(check.to_dict())
-
-    assert restored.update(51.0, 49.0, 1.0) == check.update(51.0, 49.0, 1.0)
-
-
 def test_service_reset(engine, messages):
     service = InferenceService(engine, InMemoryStateStore())
     service.handle(messages[0])
 
     assert service.reset("car-1") is True
     assert service.reset("car-1") is False
-
-
-class FakeRedis:
-    """Минимальная замена клиента Redis для проверки хранилища состояния."""
-
-    def __init__(self) -> None:
-        self.data: dict[str, str] = {}
-        self.ttl: dict[str, int] = {}
-
-    def get(self, key):
-        return self.data.get(key)
-
-    def set(self, key, value, ex=None):
-        self.data[key] = value
-        self.ttl[key] = ex
-
-    def delete(self, key):
-        return 1 if self.data.pop(key, None) is not None else 0
-
-    def scan_iter(self, match):
-        prefix = match.rstrip("*")
-        return iter([key for key in self.data if key.startswith(prefix)])
 
 
 def test_redis_state_store_gives_same_answers_as_memory(engine, messages):
@@ -176,12 +160,12 @@ def test_redis_state_store_gives_same_answers_as_memory(engine, messages):
         actual = in_redis.handle(message)
 
     assert actual["rotor_estimate"] == pytest.approx(expected["rotor_estimate"])
-    assert list(fake.data) == ["vehicle_state:car-1"]
+    assert list(fake.strings) == ["vehicle_state:car-1"]
     assert in_redis.vehicles() == in_memory.vehicles()
     assert [item["vehicle_id"] for item in in_redis.vehicles()] == ["car-1"]
     assert fake.ttl["vehicle_state:car-1"] == 60
     assert in_redis.reset("car-1") is True
-    assert fake.data == {}
+    assert fake.strings == {}
 
 
 def test_fault_validation():
@@ -240,21 +224,19 @@ def test_repeated_sample_in_session_is_skipped(engine, messages):
 
 
 def test_buffered_store_saves_only_on_flush(engine, messages):
-    from src.serving.state import BufferedStateStore
-
     inner = InMemoryStateStore()
     buffered = BufferedStateStore(inner)
     service = InferenceService(engine, buffered)
 
     service.handle(messages[0])
     second = service.handle(messages[1])
-    assert second["elapsed_s"] > 0.0          # в пределах пакета состояние видно
-    assert inner.get("car-1") is None         # но в хранилище еще не записано
+    assert second["elapsed_s"] > 0.0  # в пределах пакета состояние видно
+    assert inner.get("car-1") is None  # но в хранилище еще не записано
 
     buffered.discard()
-    assert service.handle(messages[1])["elapsed_s"] == 0.0   # изменения отброшены
+    assert service.handle(messages[1])["elapsed_s"] == 0.0  # изменения отброшены
 
-    assert buffered.list_ids() == ["car-1"]   # несохраненные состояния тоже видны
+    assert buffered.list_ids() == ["car-1"]  # несохраненные состояния тоже видны
     assert buffered.flush() == 1
     assert inner.get("car-1") is not None
     assert buffered.list_ids() == ["car-1"]
@@ -296,7 +278,10 @@ def test_describe_session():
     drift = describe("сессия 26", 1200, 1, Fault("stator_yoke", "drift", 60.0, 2.0))
     stuck = describe("сессия 26", 1200, 0, Fault("stator_tooth", "stuck", 600.0))
 
-    assert clean == "Имитатор: стендовая запись, сессия 26, 40 мин, ускорение в 20 раз. Датчики исправны."
+    assert (
+        clean
+        == "Имитатор: стендовая запись, сессия 26, 40 мин, ускорение в 20 раз. Датчики исправны."
+    )
     assert "смещение датчика обмотки статора на +15 °C с 25-й минуты" in offset
     assert "в реальном времени" in drift and "дрейф датчика ярма статора 2 °C в минуту" in drift
     assert "без пауз" in stuck and "залипание датчика зубца статора с 10-й минуты" in stuck
@@ -314,7 +299,9 @@ def test_description_says_whether_session_was_used_for_training():
     from streaming.simulator import describe
 
     test = describe("сессия 26", 4800, 20, role="test")
-    train = describe("сессия 2", 4800, 20, Fault("stator_winding", "offset", 1500.0, 15.0), role="train")
+    train = describe(
+        "сессия 2", 4800, 20, Fault("stator_winding", "offset", 1500.0, 15.0), role="train"
+    )
     synthetic = describe("синтетические данные", 4800, 20, role="synthetic")
 
     assert "модель на ней не обучалась" in test
@@ -366,7 +353,9 @@ def test_magnet_status_in_estimate(engine, messages):
 
     assert engine.magnets is not None
     assert magnet["series"] == engine.magnets["series"]
-    assert magnet["margin_c"] + results[-1]["rotor_estimate"] == pytest.approx(engine.magnets["tmax_c"])
+    assert magnet["margin_c"] + results[-1]["rotor_estimate"] == pytest.approx(
+        engine.magnets["tmax_c"]
+    )
 
 
 def test_magnet_status_numbers(engine):
@@ -382,13 +371,17 @@ def test_magnet_status_numbers(engine):
     assert hotter["margin_c"] == -10.0
 
 
-@pytest.mark.parametrize("rotor_c, warning", [(90.0, False), (97.0, False), (97.5, True), (110.0, True)])
+@pytest.mark.parametrize(
+    "rotor_c, warning", [(90.0, False), (97.0, False), (97.5, True), (110.0, True)]
+)
 def test_magnet_warning_threshold(engine, rotor_c, warning):
     """Порог 23 °C: 15 °C резерва времени и 8 °C поправки на ошибку оценки."""
     magnets = {"series": "H", "tmax_c": 120.0, "alpha_br_pct_per_c": -0.11}
     status = Engine(models=engine.models, card=engine.card, magnets=magnets).magnet_status(rotor_c)
 
-    assert status["warning_margin_c"] == status["time_reserve_c"] + status["error_allowance_c"] == 23.0
+    assert (
+        status["warning_margin_c"] == status["time_reserve_c"] + status["error_allowance_c"] == 23.0
+    )
     assert status["warning"] is warning
 
 

@@ -4,22 +4,22 @@ import json
 
 import pytest
 
-from src.serving.engine import Engine
 from src.serving.state import BufferedStateStore, InferenceService, InMemoryStateStore
 from streaming.config import CONSUMER_GROUP, DEAD_LETTER_TOPIC, TELEMETRY_TOPIC
-from streaming.consumer import PostgresSink, StreamProcessor, consumer_config
+from streaming.consumer import (
+    PostgresSink,
+    StreamProcessor,
+    consumer_config,
+    kafka_dead_letter,
+    redis_publisher,
+)
 from streaming.producer import TelemetryProducer, producer_config, replay, route
-from streaming.simulator import load_sample, to_messages
 
 
 @pytest.fixture(scope="module")
-def engine() -> Engine:
-    return Engine.load()
-
-
-@pytest.fixture(scope="module")
-def messages() -> list[dict]:
-    return list(to_messages(load_sample(), "car-1", session_id="s1"))[::10][:60]
+def messages(messages):
+    """Первые 60 отсчетов общего потока с идентификатором сессии, как их шлет имитатор."""
+    return [{**message, "session_id": "s1"} for message in messages[:60]]
 
 
 # Producer
@@ -69,6 +69,9 @@ def test_route_valid_and_invalid(messages):
     assert route(messages[0]) == TELEMETRY_TOPIC
     assert route({**messages[0], "coolant": 5000.0}) == DEAD_LETTER_TOPIC
     assert route({"vehicle_id": "car-1"}) == DEAD_LETTER_TOPIC
+    # Без идентификатора сессии сообщение не примет обработчик потока.
+    without_session = {key: value for key, value in messages[0].items() if key != "session_id"}
+    assert route(without_session) == DEAD_LETTER_TOPIC
 
 
 def test_send_uses_vehicle_id_as_key(messages):
@@ -300,6 +303,28 @@ def test_invalid_message_goes_to_dead_letter(engine, messages):
     assert consumer.commits == 1
 
 
+def test_dead_letters_and_counters_are_not_repeated_after_failed_write(engine, messages):
+    """Сбой записи: пакет читается снова, но в отдельную тему сообщение уходит один раз."""
+    dead = []
+    processor, consumer, sink, _, _ = make_processor(
+        engine, failures=1, dead_letter=lambda key, value: dead.append(value)
+    )
+    batch = [FakeMessage(messages[0], 0), FakeMessage(b"not json", 1)]
+
+    with pytest.raises(ConnectionError):
+        processor.process_batch(batch)
+    assert dead == []
+    assert processor.stats.invalid == 0
+
+    processor.process_batch(batch)
+
+    assert dead == [b"not json"]
+    assert processor.stats.invalid == 1
+    assert processor.stats.received == 2
+    assert consumer.commits == 1
+    assert len(sink.rows) == 1
+
+
 def test_messages_with_transport_error_and_empty_batch(engine, messages):
     processor, consumer, sink, _, _ = make_processor(engine)
 
@@ -375,8 +400,10 @@ def test_postgres_sink_writes_batch_in_one_transaction(engine, messages):
 
     assert conn.commits == 1
     assert len(conn.rows) == 5
-    assert conn.rows[0][0] == "car-1" and conn.rows[0][1] == "s1"
-    assert set(json.loads(conn.rows[0][9])) == {"stator_winding", "stator_tooth", "stator_yoke"}
+    assert conn.rows[0]["vehicle_id"] == "car-1" and conn.rows[0]["session_id"] == "s1"
+    assert conn.rows[0]["kafka_offset"] == 0
+    sensors = json.loads(conn.rows[0]["sensors"])
+    assert set(sensors) == {"stator_winding", "stator_tooth", "stator_yoke"}
 
 
 def test_postgres_sink_rolls_back_on_error(engine, messages):
@@ -415,7 +442,9 @@ def test_failed_write_does_not_change_saved_state(engine, messages):
 def test_message_without_session_goes_to_dead_letter(engine, messages):
     """Без идентификатора сессии повтор старого отсчета не отличить от новой сессии."""
     dead = []
-    processor, _, sink, _, _ = make_processor(engine, dead_letter=lambda key, value: dead.append(value))
+    processor, _, sink, _, _ = make_processor(
+        engine, dead_letter=lambda key, value: dead.append(value)
+    )
     without_session = {key: value for key, value in messages[0].items() if key != "session_id"}
 
     processor.process_batch([FakeMessage(without_session, 0), FakeMessage(messages[0], 1)])
@@ -423,3 +452,29 @@ def test_message_without_session_goes_to_dead_letter(engine, messages):
     assert processor.stats.invalid == 1
     assert len(dead) == 1
     assert len(sink.rows) == 1
+
+
+def test_publisher_and_dead_letter_factories():
+    class Recorder:
+        def __init__(self):
+            self.calls = []
+
+        def publish(self, channel, payload):
+            self.calls.append(("publish", channel, json.loads(payload)["t_s"]))
+
+        def produce(self, topic, key=None, value=None):
+            self.calls.append(("produce", topic, key, value))
+
+        def poll(self, timeout):
+            self.calls.append(("poll", timeout))
+
+    client = Recorder()
+
+    redis_publisher(client)({"vehicle_id": "car-1", "t_s": 5.0})
+    kafka_dead_letter(client)(b"car-1", b"broken")
+
+    assert client.calls == [
+        ("publish", "predictions:car-1", 5.0),
+        ("produce", DEAD_LETTER_TOPIC, b"car-1", b"broken"),
+        ("poll", 0),
+    ]

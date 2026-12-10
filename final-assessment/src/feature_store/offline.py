@@ -7,7 +7,7 @@
 
 from __future__ import annotations
 
-from typing import Sequence
+from typing import NamedTuple, Sequence
 
 import pandas as pd
 import psycopg
@@ -22,24 +22,88 @@ from src.db import read_frame, run_sql_file
 INSULATION_LIMIT_C = 155.0
 DEFAULT_STEP_S = 10.0
 
-# Описание признаков: имя, описание, единица, источник, входит ли в модель ротора.
-FEATURES: tuple[tuple[str, str, str, str, bool], ...] = (
-    ("coolant", "Температура охлаждающей жидкости", "°C", "сигнал", True),
-    ("ambient", "Температура воздуха", "°C", "сигнал", True),
-    ("coolant_ewma_1200s", "Температура жидкости, среднее за 20 минут", "°C", "слой features", True),
-    ("i_s_sq_ewma_300s", "Квадрат тока, среднее за 5 минут: потери в меди", "А²", "слой features", True),
-    ("i_s_sq_ewma_1200s", "Квадрат тока, среднее за 20 минут", "А²", "слой features", True),
-    ("speed_sq_ewma_1200s", "Квадрат оборотов, среднее за 20 минут: потери в стали", "(тыс. об/мин)²", "слой features", True),
-    ("u_s_ewma_1200s", "Модуль напряжения, среднее за 20 минут", "В", "слой features", True),
-    ("mech_power_kw_ewma_300s", "Механическая мощность, среднее за 5 минут", "кВт", "слой features", True),
-    ("load_avg_300s", "Средняя механическая мощность за последние 5 минут", "кВт", "оконная функция SQL", False),
-    ("winding_rate_c_per_min", "Скорость изменения температуры обмотки за минуту", "°C/мин", "оконная функция SQL", False),
-    ("winding_margin_c", "Запас температуры обмотки до предела класса изоляции", "°C", "предел класса по IEC 60085", False),
-    ("magnet_margin_c", "Запас температуры ротора до предела магнитов", "°C", "каталоги производителей магнитов", False),
-    ("remanence_loss_pct", "Потеря остаточной индукции магнитов относительно 20 °C", "%", "каталоги производителей магнитов", False),
+
+class FeatureSpec(NamedTuple):
+    """Запись реестра признаков. Порядок полей совпадает со столбцами feature_registry."""
+
+    name: str
+    description: str
+    unit: str
+    source: str
+    used_by_model: bool
+
+
+FROM_LAYER = "слой features"
+FROM_SQL_WINDOW = "оконная функция SQL"
+FROM_MAGNET_CATALOGS = "каталоги производителей магнитов"
+
+FEATURES: tuple[FeatureSpec, ...] = (
+    FeatureSpec("coolant", "Температура охлаждающей жидкости", "°C", "сигнал", True),
+    FeatureSpec("ambient", "Температура воздуха", "°C", "сигнал", True),
+    FeatureSpec(
+        "coolant_ewma_1200s", "Температура жидкости, среднее за 20 минут", "°C", FROM_LAYER, True
+    ),
+    FeatureSpec(
+        "i_s_sq_ewma_300s",
+        "Квадрат тока, среднее за 5 минут: потери в меди",
+        "А²",
+        FROM_LAYER,
+        True,
+    ),
+    FeatureSpec("i_s_sq_ewma_1200s", "Квадрат тока, среднее за 20 минут", "А²", FROM_LAYER, True),
+    FeatureSpec(
+        "speed_sq_ewma_1200s",
+        "Квадрат оборотов, среднее за 20 минут: потери в стали",
+        "(тыс. об/мин)²",
+        FROM_LAYER,
+        True,
+    ),
+    FeatureSpec("u_s_ewma_1200s", "Модуль напряжения, среднее за 20 минут", "В", FROM_LAYER, True),
+    FeatureSpec(
+        "mech_power_kw_ewma_300s",
+        "Механическая мощность, среднее за 5 минут",
+        "кВт",
+        FROM_LAYER,
+        True,
+    ),
+    FeatureSpec(
+        "load_avg_300s",
+        "Средняя механическая мощность за последние 5 минут",
+        "кВт",
+        FROM_SQL_WINDOW,
+        False,
+    ),
+    FeatureSpec(
+        "winding_rate_c_per_min",
+        "Скорость изменения температуры обмотки за минуту",
+        "°C/мин",
+        FROM_SQL_WINDOW,
+        False,
+    ),
+    FeatureSpec(
+        "winding_margin_c",
+        "Запас температуры обмотки до предела класса изоляции",
+        "°C",
+        "предел класса по IEC 60085",
+        False,
+    ),
+    FeatureSpec(
+        "magnet_margin_c",
+        "Запас температуры ротора до предела магнитов",
+        "°C",
+        FROM_MAGNET_CATALOGS,
+        False,
+    ),
+    FeatureSpec(
+        "remanence_loss_pct",
+        "Потеря остаточной индукции магнитов относительно 20 °C",
+        "%",
+        FROM_MAGNET_CATALOGS,
+        False,
+    ),
 )
-FEATURE_NAMES: tuple[str, ...] = tuple(item[0] for item in FEATURES)
-MODEL_FEATURE_NAMES: tuple[str, ...] = tuple(item[0] for item in FEATURES if item[4])
+FEATURE_NAMES: tuple[str, ...] = tuple(spec.name for spec in FEATURES)
+MODEL_FEATURE_NAMES: tuple[str, ...] = tuple(spec.name for spec in FEATURES if spec.used_by_model)
 
 
 def entity_id(profile_id: int) -> str:
@@ -104,7 +168,7 @@ def get_historical_features(
     if frame.empty:
         return None
     row = frame.iloc[0]
-    selected = _check_names(names)
+    selected = check_feature_names(names)
     result = {name: None if pd.isna(row[name]) else float(row[name]) for name in selected}
     result["event_time_s"] = float(row["event_time_s"])
     return result
@@ -119,7 +183,7 @@ def get_training_frame(
     в модель, можно запросить явно; часть из них, например запас до предела
     магнитов, вычислена из температуры ротора, то есть из цели модели.
     """
-    selected = _check_names(names) if names is not None else list(MODEL_FEATURE_NAMES)
+    selected = check_feature_names(names) if names is not None else list(MODEL_FEATURE_NAMES)
     columns = ", ".join(["entity_id", "event_time_s", *selected])
     return read_frame(
         conn,
@@ -129,8 +193,11 @@ def get_training_frame(
     )
 
 
-def _check_names(names: Sequence[str] | None) -> list[str]:
-    """Проверяет имена признаков по реестру. Имена потом подставляются в SQL."""
+def check_feature_names(names: Sequence[str] | None) -> list[str]:
+    """Проверяет имена признаков по реестру; None означает все признаки.
+
+    Имена потом подставляются в SQL, поэтому неизвестное имя это ошибка.
+    """
     if names is None:
         return list(FEATURE_NAMES)
     unknown = [name for name in names if name not in FEATURE_NAMES]

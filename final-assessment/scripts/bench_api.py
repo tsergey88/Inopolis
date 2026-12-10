@@ -50,7 +50,10 @@ def main() -> None:
     timings_ms.sort()
     p95 = timings_ms[int(0.95 * (len(timings_ms) - 1))]
     print(f"Запросов: {len(timings_ms)}")
-    print(f"Медиана: {statistics.median(timings_ms):.1f} мс, 95-й процентиль: {p95:.1f} мс, наибольшее: {timings_ms[-1]:.1f} мс")
+    print(
+        f"Медиана: {statistics.median(timings_ms):.1f} мс, 95-й процентиль: {p95:.1f} мс, "
+        f"наибольшее: {timings_ms[-1]:.1f} мс"
+    )
 
 
 if __name__ == "__main__":

@@ -1,49 +1,31 @@
-"""Обогащение: свойства марок неодимовых магнитов из каталогов производителей.
+"""Свойства марок неодимовых магнитов из каталогов двух производителей.
 
-Зачем это проекту. Температура ротора важна из-за магнитов: при нагреве они
-теряют индукцию, а выше предельной рабочей температуры размагничиваются
-необратимо. Каталоги производителей дают для каждой марки две нужные величины:
-    - предельную рабочую температуру;
-    - температурный коэффициент остаточной индукции (на сколько процентов
-      слабеет магнит при нагреве на 1 °C).
-По ним считаются показатели для диагноста: запас до предела магнитов и потеря
-индукции при текущей температуре ротора.
-
-Источники: два независимых производителя, данные сверяются между собой.
-    VAC (Германия): брошюра VACODYM/VACOMAX PD002, таблица 1, PDF. Копия
-        документа производителя на сервере ЦЕРН (indico.cern.ch).
-    E-Magnets UK (Великобритания): веб-страница о температурных классах
-        неодимовых магнитов, HTML-таблица.
-Справочные данные ни одного из источников не являются данными о магнитах
-стендового двигателя: марка его магнитов неизвестна и выбирается по допущению.
-
-Модуль вызывается из полного обновления хранилища признаков:
-    python -m src.feature_store.materialize
-Там каталоги скачиваются, разбираются и сверяются, результат сохраняется
-в PostgreSQL и в файл data/samples/magnet_grades.csv, выбирается класс магнитов
-и пересчитывается история признаков. Файл нужен, чтобы конвейер работал без
-доступа к сети. Отдельного запуска у модуля нет: иначе таблицы каталогов,
-выбранный класс и история признаков могли бы разойтись.
+Каталоги VAC (PDF) и E-Magnets UK (HTML) разбираются и сверяются между собой,
+сводка по температурным классам дает предел магнитов и коэффициент индукции.
+Марка магнитов стендового двигателя неизвестна, класс выбирается по допущению.
+Вызывается из src.feature_store.materialize; без сети берется data/samples/magnet_grades.csv.
 """
 
 from __future__ import annotations
 
 import io
+import json
 import re
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pandas as pd
+import psycopg
 
-from src.config import PROJECT_ROOT
+from src.config import MAGNET_SERIES_PATH, PROJECT_ROOT
+from src.features.magnet_physics import magnet_indicators  # noqa: F401  (прежний путь импорта)
 
 SOURCES = {
     "VAC": "https://indico.cern.ch/event/682107/attachments/1560598/2465492/VACODYM-VACOMAX-PD002_2015_en.pdf",
     "E-Magnets UK": "https://e-magnetsuk.com/introduction-to-neodymium-magnets/temperature-ratings/",
 }
 SNAPSHOT_PATH = PROJECT_ROOT / "data" / "samples" / "magnet_grades.csv"
-# Выбранный класс магнитов: его читает сервис, чтобы считать показатели по оценке ротора.
-SELECTED_PATH = PROJECT_ROOT / "data" / "samples" / "magnet_series.json"
 USER_AGENT = "motor-virtual-sensor-course-project/1.0"
 COLUMNS = ["source", "grade", "br_t", "hcj_ka_m", "alpha_br_pct_per_c", "tmax_c"]
 
@@ -59,30 +41,49 @@ SERIES = (
     ("AH", 230.0),
 )
 SERIES_ORDER = [name for name, _ in SERIES]
+# Марка относится к классу, если ее предел не ниже номинального предела класса
+# больше чем на допуск: марка с пределом 115 °C относится к классу H на 120 °C.
+SERIES_TOLERANCE_C = 5.0
 
 # Допустимые расхождения между источниками для одного класса.
-ALPHA_TOLERANCE = 0.02   # %/°C
-TMAX_TOLERANCE = 15.0    # °C
+ALPHA_TOLERANCE = 0.02  # %/°C
+TMAX_TOLERANCE = 15.0  # °C
+
+
+# Таблица 1 брошюры VAC: после названия, кода и страницы марки идут числа.
+# Номера нужных столбцов среди этих чисел (с нуля): Br тип., Тл; HcJ мин., кА/м;
+# коэффициент Br для 20-100 °C, %/°C; предельная температура, °C (последний столбец
+# дает ее же в °F). Чисел 21, у марок без коэффициентов для 20-150 °C их 19.
+VAC_BR_COLUMN = 0
+VAC_HCJ_COLUMN = 8
+VAC_ALPHA_COLUMN = 14
+VAC_TMAX_COLUMN = -2
+VAC_ROW_LENGTHS = (19, 21)
+
+# requests, pdfplumber и bs4 нужны только для сбора каталогов и в образ
+# сервисов не входят, поэтому импортируются внутри функций.
+
+
+def _download(url: str, timeout: float) -> Any:
+    """Ответ сервера на GET-запрос; ошибка, если код ответа не успешный."""
+    import requests
+
+    response = requests.get(url, headers={"User-Agent": USER_AGENT}, timeout=timeout)
+    response.raise_for_status()
+    return response
 
 
 def fetch_page(url: str, timeout: float = 60.0) -> str:
     """Скачивает веб-страницу."""
-    import requests
-
-    response = requests.get(url, headers={"User-Agent": USER_AGENT}, timeout=timeout)
-    response.raise_for_status()
-    return response.text
+    return _download(url, timeout).text
 
 
 def fetch_pdf(url: str, timeout: float = 120.0) -> bytes:
-    """Скачивает документ."""
-    import requests
-
-    response = requests.get(url, headers={"User-Agent": USER_AGENT}, timeout=timeout)
-    response.raise_for_status()
-    if not response.content.startswith(b"%PDF"):
-        raise ValueError(f"По адресу {url} не PDF")
-    return response.content
+    """Скачивает PDF-документ."""
+    content = _download(url, timeout).content
+    if not content.startswith(b"%PDF"):
+        raise ValueError(f"По адресу {url} находится не PDF-файл")
+    return content
 
 
 def pdf_text(content: bytes) -> str:
@@ -109,17 +110,17 @@ def parse_vac(text: str) -> pd.DataFrame:
     pattern = re.compile(rf"VACODYM (\d{{3}} [A-Z]{{2}})\s+\d+/[\d.]+\s+\d+\s+((?:{_NUMBER}\s*)+)")
     for match in pattern.finditer(text):
         numbers = [float(value) for value in match.group(2).split()]
-        if len(numbers) not in (19, 21):
+        if len(numbers) not in VAC_ROW_LENGTHS:
             skipped.append(match.group(1))
             continue
         rows.append(
             {
                 "source": "VAC",
                 "grade": f"VACODYM {match.group(1)}",
-                "br_t": numbers[0],
-                "hcj_ka_m": numbers[8],
-                "alpha_br_pct_per_c": numbers[14],
-                "tmax_c": numbers[-2],
+                "br_t": numbers[VAC_BR_COLUMN],
+                "hcj_ka_m": numbers[VAC_HCJ_COLUMN],
+                "alpha_br_pct_per_c": numbers[VAC_ALPHA_COLUMN],
+                "tmax_c": numbers[VAC_TMAX_COLUMN],
             }
         )
     if skipped:
@@ -177,13 +178,13 @@ def series_of(tmax_c: float) -> str:
     """Температурный класс марки по ее предельной температуре.
 
     Берется старший класс, номинальный предел которого не выше предела марки
-    с допуском 5 °C (марка с пределом 115 °C относится к классу H на 120 °C).
+    с допуском SERIES_TOLERANCE_C.
     Марки с пределом ниже 75 °C относятся к классу N: поэтому сводный предел
     класса N получается ниже номинальных 80 °C.
     """
     name = SERIES[0][0]
     for series, limit in SERIES:
-        if tmax_c >= limit - 5.0:
+        if tmax_c >= limit - SERIES_TOLERANCE_C:
             name = series
     return name
 
@@ -194,13 +195,18 @@ def consensus(grades: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
     Возвращает две таблицы:
     - сводку по классам: предельная температура берется наименьшая из источников
       (осторожная оценка), коэффициент индукции средний;
-    - расхождения: классы, по которым источники расходятся сильнее допуска.
+    - расхождения: классы, по которым источники расходятся больше допуска.
     """
     data = grades.assign(series=grades["tmax_c"].map(series_of))
-    per_source = data.groupby(["series", "source"]).agg(
-        tmax_c=("tmax_c", "median"), alpha_br_pct_per_c=("alpha_br_pct_per_c", "median"),
-        grades=("grade", "count"),
-    ).reset_index()
+    per_source = (
+        data.groupby(["series", "source"])
+        .agg(
+            tmax_c=("tmax_c", "median"),
+            alpha_br_pct_per_c=("alpha_br_pct_per_c", "median"),
+            grades=("grade", "count"),
+        )
+        .reset_index()
+    )
 
     rows, conflicts = [], []
     for series, part in per_source.groupby("series"):
@@ -236,14 +242,14 @@ def select_series(summary: pd.DataFrame, observed_max_c: float) -> pd.Series:
     confirmed = summary[(summary["sources"] > 1) & (summary["tmax_c"] > observed_max_c)]
     if confirmed.empty:
         raise ValueError("Нет класса магнитов, подтвержденного двумя источниками")
-    return confirmed.iloc[0]
+    return confirmed.sort_values("tmax_c", kind="stable").iloc[0]
 
 
-def save_selected(series: pd.Series, observed_max_c: float, path: Path | None = None) -> dict:
+def save_selected(
+    series: pd.Series, observed_max_c: float, path: Path | None = None
+) -> dict[str, Any]:
     """Сохраняет выбранный класс магнитов для сервиса."""
-    import json
-
-    path = path or SELECTED_PATH
+    path = path or MAGNET_SERIES_PATH
     data = {
         "series": str(series["series"]),
         "tmax_c": float(series["tmax_c"]),
@@ -258,19 +264,6 @@ def save_selected(series: pd.Series, observed_max_c: float, path: Path | None = 
     }
     path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     return data
-
-
-def magnet_indicators(rotor_c, tmax_c: float, alpha_br_pct_per_c: float):
-    """Запас до предела магнитов и потеря остаточной индукции относительно 20 °C, %.
-
-    Работает и с одним числом, и с массивом.
-    """
-    rotor = np.asarray(rotor_c, dtype=float)
-    margin = tmax_c - rotor
-    loss = -alpha_br_pct_per_c * (rotor - 20.0)
-    if margin.ndim == 0:
-        return float(margin), float(loss)
-    return margin, loss
 
 
 def collect(use_network: bool = True) -> pd.DataFrame:
@@ -288,23 +281,29 @@ def collect(use_network: bool = True) -> pd.DataFrame:
             # Нет библиотеки разбора: это ошибка установки, а не сети, ее нельзя скрывать.
             raise
         except Exception as error:  # сеть недоступна или документ изменился
-            print(f"Каталоги получить не удалось ({type(error).__name__}: {error}), используется сохраненный файл")
+            print(
+                f"Каталоги получить не удалось ({type(error).__name__}: {error}), "
+                "используется сохраненный файл"
+            )
     return load_snapshot()
 
 
 def save_snapshot(grades: pd.DataFrame, path: Path | None = None) -> None:
+    """Сохраняет строки каталогов в файл для работы без сети."""
     path = path or SNAPSHOT_PATH
     path.parent.mkdir(parents=True, exist_ok=True)
     grades.to_csv(path, index=False)
 
 
 def load_snapshot(path: Path | None = None) -> pd.DataFrame:
+    """Читает строки каталогов, сохраненные save_snapshot."""
     return pd.read_csv(path or SNAPSHOT_PATH)
 
 
-def save_to_db(conn, grades: pd.DataFrame, summary: pd.DataFrame) -> None:
+def save_to_db(conn: psycopg.Connection, grades: pd.DataFrame, summary: pd.DataFrame) -> None:
     """Записывает строки каталогов и сводку по классам в PostgreSQL."""
-    def clean(value):
+
+    def clean(value: Any) -> Any:
         return None if pd.isna(value) else value
 
     with conn.cursor() as cur:
@@ -314,8 +313,15 @@ def save_to_db(conn, grades: pd.DataFrame, summary: pd.DataFrame) -> None:
             "(source, source_url, grade, br_t, hcj_ka_m, alpha_br_pct_per_c, tmax_c) "
             "VALUES (%s, %s, %s, %s, %s, %s, %s)",
             [
-                (row.source, SOURCES.get(row.source, ""), row.grade, clean(row.br_t),
-                 clean(row.hcj_ka_m), row.alpha_br_pct_per_c, row.tmax_c)
+                (
+                    row.source,
+                    SOURCES.get(row.source, ""),
+                    row.grade,
+                    clean(row.br_t),
+                    clean(row.hcj_ka_m),
+                    row.alpha_br_pct_per_c,
+                    row.tmax_c,
+                )
                 for row in grades.itertuples(index=False)
             ],
         )
@@ -324,8 +330,14 @@ def save_to_db(conn, grades: pd.DataFrame, summary: pd.DataFrame) -> None:
             "(series, nominal_tmax_c, tmax_c, alpha_br_pct_per_c, sources, grades) "
             "VALUES (%s, %s, %s, %s, %s, %s)",
             [
-                (row.series, row.nominal_tmax_c, row.tmax_c, row.alpha_br_pct_per_c,
-                 int(row.sources), int(row.grades))
+                (
+                    row.series,
+                    row.nominal_tmax_c,
+                    row.tmax_c,
+                    row.alpha_br_pct_per_c,
+                    int(row.sources),
+                    int(row.grades),
+                )
                 for row in summary.itertuples(index=False)
             ],
         )

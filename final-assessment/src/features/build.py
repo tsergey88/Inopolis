@@ -1,20 +1,9 @@
-"""Расчет признаков для модели.
+"""Расчет признаков для модели: один код для обучения, потока и API.
 
-Один и тот же код используется в трех местах: при подготовке обучающей
-выборки, в потоковой обработке и в API. Это исключает расхождение признаков
-между обучением и работой модели.
-
-Признаки двух видов:
-1. Мгновенные значения сигналов и вычисляемых физических величин.
-2. Экспоненциальные скользящие средние с несколькими постоянными времени.
-   Они описывают тепловую инерцию: температура зависит от того, что двигатель
-   делал последние минуты, а не от мгновенного режима.
-
-Сглаживание задано через постоянную времени в секундах, а не через число
-отсчетов, поэтому расчет не зависит от частоты прихода данных.
-
-Составляющие тока и напряжения по осям d и q в признаки не входят: в шине CAN
-автомобиля они обычно недоступны. Используются только модули тока и напряжения.
+Признаки: мгновенные значения сигналов и физических величин и их экспоненциальные
+скользящие средние, которые описывают тепловую инерцию двигателя. Сглаживание
+задано постоянной времени в секундах, поэтому не зависит от частоты данных.
+Составляющие тока и напряжения по осям d и q не используются: в шине CAN их нет.
 
 Запуск как скрипта печатает SQL-описание слоя признаков:
     python -m src.features.build > sql/features_layer.sql
@@ -40,7 +29,6 @@ DERIVED_SIGNALS: tuple[str, ...] = (
     "mech_power_kw",
 )
 
-# Мгновенные признаки.
 INSTANT_FEATURES: tuple[str, ...] = (
     "ambient",
     "coolant",
@@ -83,6 +71,21 @@ def feature_names(time_constants: Sequence[float] = TIME_CONSTANTS_S) -> list[st
     return list(INSTANT_FEATURES) + smoothed
 
 
+def _mechanical(signals: Mapping[str, Any]) -> dict[str, Any]:
+    """Величины из оборотов и момента.
+
+    speed_sq: квадрат оборотов в тысячах об/мин. mech_power_kw: момент, Н*м,
+    на угловую скорость, рад/с (об/мин * pi / 30), деленные на 1000 для перевода
+    из Вт в кВт; отсюда множитель pi / 30000.
+    """
+    speed = signals["motor_speed"]
+    return {
+        "speed_abs": np.abs(speed),
+        "speed_sq": (speed / 1000.0) ** 2,
+        "mech_power_kw": signals["torque"] * speed * math.pi / 30000.0,
+    }
+
+
 def derived_signals(signals: Mapping[str, Any]) -> dict[str, Any]:
     """Считает физические величины из исходных сигналов.
 
@@ -90,15 +93,11 @@ def derived_signals(signals: Mapping[str, Any]) -> dict[str, Any]:
     """
     i_s_sq = signals["i_d"] ** 2 + signals["i_q"] ** 2
     u_s_sq = signals["u_d"] ** 2 + signals["u_q"] ** 2
-    speed = signals["motor_speed"]
     return {
         "i_s": np.sqrt(i_s_sq),
         "u_s": np.sqrt(u_s_sq),
         "i_s_sq": i_s_sq,
-        "speed_abs": np.abs(speed),
-        "speed_sq": (speed / 1000.0) ** 2,
-        # момент [Н*м] * угловая скорость [рад/с] / 1000
-        "mech_power_kw": signals["torque"] * speed * math.pi / 30000.0,
+        **_mechanical(signals),
     }
 
 
@@ -108,14 +107,11 @@ def derived_from_magnitudes(signals: Mapping[str, Any]) -> dict[str, Any]:
     Так данные приходят от автомобиля: составляющих по осям d и q в шине CAN
     нет, есть только модуль тока i_s и модуль напряжения u_s.
     """
-    speed = signals["motor_speed"]
     return {
         "i_s": signals["i_s"],
         "u_s": signals["u_s"],
         "i_s_sq": signals["i_s"] ** 2,
-        "speed_abs": np.abs(speed),
-        "speed_sq": (speed / 1000.0) ** 2,
-        "mech_power_kw": signals["torque"] * speed * math.pi / 30000.0,
+        **_mechanical(signals),
     }
 
 
@@ -124,9 +120,7 @@ def ewma_alpha(dt_s: Any, tau_s: Any) -> Any:
     return 1.0 - np.exp(-np.asarray(dt_s, dtype=float) / np.asarray(tau_s, dtype=float))
 
 
-def ewma_batch(
-    values: np.ndarray, t_s: np.ndarray, time_constants: Sequence[float]
-) -> np.ndarray:
+def ewma_batch(values: np.ndarray, t_s: np.ndarray, time_constants: Sequence[float]) -> np.ndarray:
     """Скользящие средние для целой сессии.
 
     values: массив (число отсчетов, число сигналов)

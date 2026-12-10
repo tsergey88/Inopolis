@@ -2,6 +2,7 @@
 
 import pandas as pd
 import pytest
+from psycopg.conninfo import conninfo_to_dict
 
 from src.config import RAW_COLUMNS, TEMPERATURE_SIGNALS, DbSettings, get_db_settings
 from src.data.load_raw import validate_header
@@ -67,6 +68,12 @@ def test_db_settings_conninfo():
     settings = DbSettings(host="db", port=5433, dbname="motor", user="u", password="p")
 
     assert settings.conninfo == "host=db port=5433 dbname=motor user=u password=p"
+
+
+def test_db_settings_conninfo_escapes_special_characters():
+    settings = DbSettings(host="db", port=5433, dbname="motor", user="u", password="p w'1")
+
+    assert conninfo_to_dict(settings.conninfo)["password"] == "p w'1"
 
 
 def test_get_db_settings_reads_environment(monkeypatch):

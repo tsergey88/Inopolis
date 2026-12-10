@@ -66,8 +66,13 @@ def test_tune_returns_best_params_from_space(features):
     small = thin(features, every=5)
 
     best, table = tune(
-        "ridge", small[feature_names()], small["pm"], small["profile_id"],
-        n_iter=4, n_splits=3, n_jobs=1,
+        "ridge",
+        small[feature_names()],
+        small["pm"],
+        small["profile_id"],
+        n_iter=4,
+        n_splits=3,
+        n_jobs=1,
     )
 
     assert best["alpha"] in PARAM_SPACES["ridge"]["alpha"]
@@ -81,8 +86,14 @@ def test_tune_handles_nested_model_and_tuple_params(features):
     space = {"hidden_layer_sizes": [(4,), (8, 4)], "alpha": [1e-3]}
 
     best, table = tune(
-        "mlp", small[feature_names()], small["pm"], small["profile_id"],
-        n_iter=2, n_splits=2, n_jobs=1, space=space,
+        "mlp",
+        small[feature_names()],
+        small["pm"],
+        small["profile_id"],
+        n_iter=2,
+        n_splits=2,
+        n_jobs=1,
+        space=space,
     )
 
     assert best["hidden_layer_sizes"] in space["hidden_layer_sizes"]
@@ -94,8 +105,12 @@ def test_oof_predictions_cover_every_row(features):
     small = thin(features, every=5)
 
     prediction = oof_predictions(
-        build_model("ridge", alpha=1.0), small[feature_names()], small["pm"],
-        small["profile_id"], n_splits=3, n_jobs=1,
+        build_model("ridge", alpha=1.0),
+        small[feature_names()],
+        small["pm"],
+        small["profile_id"],
+        n_splits=3,
+        n_jobs=1,
     )
 
     assert prediction.shape == (len(small),)

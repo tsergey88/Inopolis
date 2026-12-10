@@ -4,14 +4,9 @@ import pytest
 from fastapi.testclient import TestClient
 
 from api.main import MAX_BATCH, create_app
-from src.serving.engine import FALLBACK_MODEL, MAIN_MODEL, Engine
+from src.serving.engine import FALLBACK_MODEL, MAIN_MODEL, WARMUP_S
 from src.serving.state import InferenceService, InMemoryStateStore
 from streaming.simulator import Fault, load_sample, to_messages
-
-
-@pytest.fixture(scope="module")
-def engine() -> Engine:
-    return Engine.load()
 
 
 @pytest.fixture
@@ -19,11 +14,6 @@ def client(engine):
     app = create_app(service=InferenceService(engine, InMemoryStateStore()))
     with TestClient(app) as test_client:
         yield test_client
-
-
-@pytest.fixture(scope="module")
-def messages() -> list[dict]:
-    return list(to_messages(load_sample(), "car-1"))[::10]
 
 
 def test_health(client):
@@ -55,6 +45,7 @@ def test_predict_returns_estimate(client, messages):
     assert body["vehicle_id"] == "car-1"
     assert body["model_used"] == MAIN_MODEL
     assert body["low_confidence"] is True
+    assert body["warmup_left_s"] == WARMUP_S
     assert set(body["sensors"]) == {"stator_winding", "stator_tooth", "stator_yoke"}
     assert abs(body["rotor_estimate"] - messages[0]["reference_pm"]) < 15
     magnet = body["magnet"]
@@ -80,13 +71,13 @@ def test_predict_without_reference_temperature(client, messages):
 @pytest.mark.parametrize(
     "change",
     [
-        {"coolant": 900.0},                # температура вне допустимых границ
-        {"i_s": -5.0},                     # модуль тока не бывает отрицательным
-        {"t_s": -1.0},                     # отрицательное время
-        {"vehicle_id": ""},                # пустой идентификатор
-        {"vehicle_id": "car 1; DROP"},     # недопустимые символы
-        {"torque": "много"},               # не число
-        {"unknown_signal": 1.0},           # лишнее поле
+        {"coolant": 900.0},  # температура вне допустимых границ
+        {"i_s": -5.0},  # модуль тока не бывает отрицательным
+        {"t_s": -1.0},  # отрицательное время
+        {"vehicle_id": ""},  # пустой идентификатор
+        {"vehicle_id": "car 1; DROP"},  # недопустимые символы
+        {"torque": "много"},  # не число
+        {"unknown_signal": 1.0},  # лишнее поле
     ],
 )
 def test_predict_rejects_invalid_sample(client, messages, change):
@@ -182,8 +173,19 @@ def test_repeated_sample_with_session_id_gives_conflict(client, messages):
 
     assert repeated.status_code == 409
     # Пакетный запрос повторы молча пропускает.
-    batch = client.post("/predict/batch", json=[first, second, {**messages[2], "session_id": "run-1"}])
+    batch = client.post(
+        "/predict/batch", json=[first, second, {**messages[2], "session_id": "run-1"}]
+    )
     assert [item["t_s"] for item in batch.json()] == [messages[2]["t_s"]]
+
+
+def test_repeated_sample_without_session_id_gives_conflict(client, messages):
+    assert client.post("/predict", json=messages[0]).status_code == 200
+
+    repeated = client.post("/predict", json=messages[0])
+
+    assert repeated.status_code == 409
+    assert "не позже последнего" in repeated.json()["detail"]
 
 
 def test_vehicles_list(client, messages):
@@ -200,7 +202,9 @@ def test_vehicles_list(client, messages):
 
 
 def test_vehicle_description_in_list(client, messages):
-    client.post("/predict", json={**messages[0], "description": "Стендовая запись, датчики исправны"})
+    client.post(
+        "/predict", json={**messages[0], "description": "Стендовая запись, датчики исправны"}
+    )
 
     info = client.get("/vehicles").json()[0]
 

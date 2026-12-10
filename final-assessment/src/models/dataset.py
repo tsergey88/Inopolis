@@ -9,7 +9,7 @@ import numpy as np
 import pandas as pd
 import psycopg
 
-from src.config import PROJECT_ROOT, STATOR_TARGETS
+from src.config import PROJECT_ROOT, SEED, STATOR_TARGETS
 from src.db import read_table_fast
 from src.features.build import INSTANT_FEATURES, feature_names
 
@@ -28,13 +28,11 @@ FEATURE_SETS: dict[str, list[str]] = {
 
 def load_features(conn: psycopg.Connection) -> pd.DataFrame:
     """Читает слой features целиком, строки упорядочены по сессии и времени."""
-    return read_table_fast(
-        conn, "SELECT * FROM features.motor_features ORDER BY profile_id, step"
-    )
+    return read_table_fast(conn, "SELECT * FROM features.motor_features ORDER BY profile_id, step")
 
 
 def make_split(
-    session_stats: pd.DataFrame, test_fraction: float = 0.2, seed: int = 42
+    session_stats: pd.DataFrame, test_fraction: float = 0.2, seed: int = SEED
 ) -> dict[str, list[int]]:
     """Делит сессии на обучающие и тестовые.
 

@@ -28,6 +28,7 @@ export interface Estimate {
   model_used: string;
   low_confidence: boolean;
   elapsed_s: number;
+  warmup_left_s: number;
   sensor_alarm: boolean;
   suspect_sensor: string | null;
   sensors: Record<string, SensorStatus>;

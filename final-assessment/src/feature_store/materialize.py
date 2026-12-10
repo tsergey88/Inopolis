@@ -14,29 +14,28 @@
 from __future__ import annotations
 
 import argparse
-import json
-import os
-import time
+from pathlib import Path
 
 import pandas as pd
+import psycopg
+import redis
 
-from src.config import PROJECT_ROOT
+from src.config import get_redis_url
 from src.db import connect, read_frame
 from src.feature_store import magnets, offline, online
+from src.models.dataset import SPLIT_PATH, load_split
+from src.utils.timing import Stopwatch
 
-SPLIT_PATH = PROJECT_ROOT / "models" / "split.json"
 
-
-def observed_rotor_max(conn) -> float:
+def observed_rotor_max(conn: psycopg.Connection, split_path: Path = SPLIT_PATH) -> float:
     """Наибольшая температура ротора в обучающих сессиях.
 
     Тестовые сессии не используются, чтобы допущение о классе магнитов не
     опиралось на данные проверки. Если разбиения еще нет, берутся все сессии.
     """
     sessions = read_frame(conn, "SELECT profile_id, pm_max FROM enriched.sessions")
-    if SPLIT_PATH.exists():
-        train = json.loads(SPLIT_PATH.read_text(encoding="utf-8"))["train"]
-        sessions = sessions[sessions["profile_id"].isin(train)]
+    if split_path.exists():
+        sessions = sessions[sessions["profile_id"].isin(load_split(split_path)["train"])]
     observed = sessions["pm_max"].max()
     if pd.isna(observed):
         raise RuntimeError("В слое enriched.sessions нет температуры ротора: сначала запустите ETL")
@@ -45,8 +44,12 @@ def observed_rotor_max(conn) -> float:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Обновление хранилища признаков")
-    parser.add_argument("--no-network", action="store_true", help="не скачивать каталоги, взять сохраненный файл")
-    parser.add_argument("--step", type=float, default=offline.DEFAULT_STEP_S, help="шаг сетки времени, с")
+    parser.add_argument(
+        "--no-network", action="store_true", help="не скачивать каталоги, взять сохраненный файл"
+    )
+    parser.add_argument(
+        "--step", type=float, default=offline.DEFAULT_STEP_S, help="шаг сетки времени, с"
+    )
     args = parser.parse_args()
 
     with connect() as conn:
@@ -54,9 +57,11 @@ def main() -> None:
         grades = magnets.collect(use_network=not args.no_network)
         summary, conflicts = magnets.consensus(grades)
         magnets.save_to_db(conn, grades, summary)
-        print(f"Каталоги магнитов: {len(grades)} марок, классов {len(summary)}")
+        print(f"Каталоги магнитов: {len(grades)} марок, {len(summary)} классов")
         if not conflicts.empty:
-            print("Источники расходятся сильнее допуска по классам: " + ", ".join(conflicts["series"]))
+            print(
+                "Источники расходятся больше допуска по классам: " + ", ".join(conflicts["series"])
+            )
 
         observed = observed_rotor_max(conn)
         series = magnets.select_series(summary, observed)
@@ -66,19 +71,17 @@ def main() -> None:
             f"(наибольшая температура ротора в обучающих сессиях {observed:.1f} °C)"
         )
 
-        started = time.perf_counter()
-        written = offline.backfill(conn, step_s=args.step, magnet_series=str(series["series"]))
+        with Stopwatch() as timer:
+            written = offline.backfill(conn, step_s=args.step, magnet_series=str(series["series"]))
         print(
             f"История признаков: {sum(written.values())} строк по {len(written)} сессиям, "
-            f"{time.perf_counter() - started:.1f} с"
+            f"{timer.seconds:.1f} с"
         )
 
-        redis_url = os.getenv("REDIS_URL", "")
+        redis_url = get_redis_url()
         if not redis_url:
             print("Адрес Redis не задан: оперативное хранилище не обновлено")
             return
-        import redis
-
         client = redis.Redis.from_url(redis_url, decode_responses=True)
         print(f"Оперативное хранилище: {online.materialize(conn, client)} сущностей")
 

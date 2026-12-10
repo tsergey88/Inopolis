@@ -11,7 +11,7 @@
 
 from __future__ import annotations
 
-from typing import Sequence
+from typing import Iterator, Sequence
 
 import numpy as np
 
@@ -26,6 +26,13 @@ FAULT_TITLES = {
 
 # Постоянная времени сглаживания расхождения, секунды.
 RESIDUAL_TAU_S = 30.0
+# Длина окна, по которому оценивается доля ложных срабатываний, секунды.
+CHECK_WINDOW_S = 600.0
+# Допустимая доля окон с ложным срабатыванием на исправном датчике.
+FALSE_ALARM_RATE = 0.05
+# Окно, покрытое данными меньше чем на эту долю длины (обычно последнее
+# в сессии), в оценку не берется: в нем меньше возможностей для срабатывания.
+MIN_WINDOW_COVERAGE = 0.9
 
 
 def inject_fault(
@@ -67,6 +74,15 @@ def smooth_residual(
     return ewma_batch(residual, np.asarray(t_s, dtype=float), (tau_s,))[:, 0, 0]
 
 
+def _full_windows(t_s: np.ndarray, window_s: float) -> Iterator[tuple[int, np.ndarray]]:
+    """Окна длиной window_s от начала сессии: номер окна и маска его отсчетов."""
+    index = np.floor((t_s - t_s[0]) / window_s).astype(int)
+    for window in np.unique(index):
+        mask = index == window
+        if t_s[mask][-1] - t_s[mask][0] >= MIN_WINDOW_COVERAGE * window_s:
+            yield int(window), mask
+
+
 def detect(
     measured: Sequence[float],
     predicted: Sequence[float],
@@ -93,18 +109,16 @@ def window_peaks(
     """
     residual = np.asarray(measured, dtype=float) - np.asarray(predicted, dtype=float)
     t_s = np.asarray(t_s, dtype=float)
-    index = np.floor((t_s - t_s[0]) / window_s).astype(int)
     peaks = []
-    for window in np.unique(index):
-        mask = index == window
-        if t_s[mask][-1] - t_s[mask][0] < 0.9 * window_s:
-            continue
+    for _, mask in _full_windows(t_s, window_s):
         smoothed = smooth_residual(residual[mask], t_s[mask], tau_s)
         peaks.append(float(np.abs(smoothed).max()))
     return np.asarray(peaks)
 
 
-def calibrate_threshold(clean_peaks: Sequence[float], false_alarm_rate: float = 0.05) -> float:
+def calibrate_threshold(
+    clean_peaks: Sequence[float], false_alarm_rate: float = FALSE_ALARM_RATE
+) -> float:
     """Порог, при котором на исправном датчике срабатывает заданная доля окон."""
     return float(np.quantile(np.asarray(clean_peaks, dtype=float), 1.0 - false_alarm_rate))
 
@@ -157,7 +171,7 @@ def evaluate_detection(
     t_s: Sequence[float],
     threshold: float,
     faults: Sequence[tuple[str, float]],
-    window_s: float = 600.0,
+    window_s: float = CHECK_WINDOW_S,
     lead_s: float = 60.0,
     tau_s: float = RESIDUAL_TAU_S,
     range_limits: tuple[float, float] | None = None,
@@ -179,7 +193,6 @@ def evaluate_detection(
     measured = np.asarray(measured, dtype=float)
     predicted = np.asarray(predicted, dtype=float)
     t_s = np.asarray(t_s, dtype=float)
-    index = np.floor((t_s - t_s[0]) / window_s).astype(int)
 
     def alarms(values: np.ndarray, time: np.ndarray, mask: np.ndarray) -> np.ndarray:
         if range_limits is not None:
@@ -188,15 +201,17 @@ def evaluate_detection(
         return detect(values, predicted[mask], time, threshold, tau_s)
 
     records: list[dict] = []
-    for window in np.unique(index):
-        mask = index == window
+    for window, mask in _full_windows(t_s, window_s):
         time = t_s[mask]
-        if time[-1] - time[0] < 0.9 * window_s:
-            continue
         clean = alarms(measured[mask], time, mask)
         records.append(
-            {"window": int(window), "kind": "clean", "magnitude": 0.0,
-             "alarm": bool(clean.any()), "delay_s": np.nan}
+            {
+                "window": window,
+                "kind": "clean",
+                "magnitude": 0.0,
+                "alarm": bool(clean.any()),
+                "delay_s": np.nan,
+            }
         )
         start = time[0] + lead_s
         for kind, magnitude in faults:
@@ -204,7 +219,12 @@ def evaluate_detection(
             alarm = alarms(faulty, time, mask) & (time >= start)
             delay = float(time[alarm][0] - start) if alarm.any() else np.nan
             records.append(
-                {"window": int(window), "kind": kind, "magnitude": float(magnitude),
-                 "alarm": bool(alarm.any()), "delay_s": delay}
+                {
+                    "window": window,
+                    "kind": kind,
+                    "magnitude": float(magnitude),
+                    "alarm": bool(alarm.any()),
+                    "delay_s": delay,
+                }
             )
     return records

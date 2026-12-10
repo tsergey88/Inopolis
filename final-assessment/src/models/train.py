@@ -22,12 +22,14 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+from sklearn.base import RegressorMixin
 from skl2onnx import to_onnx
 
 from src.config import SAMPLE_PERIOD_S, STATOR_TARGETS, TARGET_ROTOR
+from src.db import connect
 from src.features.build import TIME_CONSTANTS_S
-from src.models.dataset import FEATURE_SETS, apply_split
-from src.models.experiments import build_model, oof_predictions, thin, tune
+from src.models.dataset import FEATURE_SETS, apply_split, load_features, load_split
+from src.models.experiments import N_SPLITS, THIN_EVERY, build_model, oof_predictions, thin, tune
 from src.models.metrics import regression_metrics
 from src.models.runtime import (
     CARD_NAME,
@@ -36,11 +38,14 @@ from src.models.runtime import (
     OnnxPredictor,
     file_sha256,
 )
-from src.models.sensor_check import RESIDUAL_TAU_S, calibrate_threshold, window_peaks
+from src.models.sensor_check import (
+    CHECK_WINDOW_S,
+    FALSE_ALARM_RATE,
+    RESIDUAL_TAU_S,
+    calibrate_threshold,
+    window_peaks,
+)
 
-# Длина окна, по которому оценивается доля ложных срабатываний проверки датчика.
-CHECK_WINDOW_S = 600.0
-FALSE_ALARM_RATE = 0.05
 N_CONTROL_SAMPLES = 16
 
 
@@ -78,7 +83,7 @@ def model_specs() -> dict[str, dict[str, Any]]:
     return specs
 
 
-def export_onnx(model, n_features: int, path: Path) -> None:
+def export_onnx(model: RegressorMixin, n_features: int, path: Path) -> None:
     """Сохраняет обученную модель в формате ONNX со входом двойной точности."""
     sample = np.zeros((1, n_features), dtype=np.float64)
     onnx_model = to_onnx(model, sample)
@@ -97,7 +102,9 @@ def runtime_versions() -> dict[str, str]:
     }
 
 
-def _control_samples(test: pd.DataFrame, features: list[str], model) -> dict[str, list]:
+def _control_samples(
+    test: pd.DataFrame, features: list[str], model: RegressorMixin
+) -> dict[str, list]:
     """Несколько строк теста с ответами модели: по ним проверяется загрузка."""
     index = np.linspace(0, len(test) - 1, N_CONTROL_SAMPLES).astype(int)
     inputs = test[features].iloc[index]
@@ -110,7 +117,12 @@ def _control_samples(test: pd.DataFrame, features: list[str], model) -> dict[str
 def _check_threshold(
     frame: pd.DataFrame, target: str, prediction: np.ndarray, window_s: float
 ) -> float:
-    """Порог срабатывания проверки датчика по исправным обучающим сессиям."""
+    """Порог срабатывания проверки датчика по исправным обучающим сессиям.
+
+    Порог калибруется на прореженной выборке, а сервис проверяет датчик на
+    полной частоте. Доля ложных срабатываний с этим порогом проверена в
+    ноутбуке 04 на тестовых сессиях на полной частоте: 0,028 при цели 0,05.
+    """
     frame = frame.assign(_prediction=prediction)
     peaks = [
         window_peaks(part[target], part["_prediction"], part["t_s"], window_s)
@@ -119,85 +131,64 @@ def _check_threshold(
     return calibrate_threshold(np.concatenate(peaks), FALSE_ALARM_RATE)
 
 
-def train_all(
-    data: pd.DataFrame,
-    split: dict[str, list[int]],
-    models_dir: Path = MODELS_DIR,
-    thin_every: int = 10,
-    n_splits: int = 5,
-    window_s: float = CHECK_WINDOW_S,
-    n_jobs: int = -1,
-    verbose: bool = True,
+def _train_model(
+    name: str,
+    spec: dict[str, Any],
+    train: pd.DataFrame,
+    test: pd.DataFrame,
+    models_dir: Path,
+    n_splits: int,
+    window_s: float,
+    n_jobs: int,
 ) -> dict[str, Any]:
-    """Обучает все модели, выгружает их и возвращает описание."""
-    models_dir.mkdir(parents=True, exist_ok=True)
-    train_full, test = apply_split(data, split)
-    train = thin(train_full, thin_every)
+    """Обучает и выгружает одну модель, возвращает ее запись для карточки."""
+    features, target = spec["features"], spec["target"]
     groups = train["profile_id"]
+    params: dict[str, Any] = {}
+    if spec["algorithm"] == "ridge":
+        params, _ = tune(
+            "ridge", train[features], train[target], groups, n_splits=n_splits, n_jobs=n_jobs
+        )
+    model = build_model(spec["algorithm"], **params)
+    cv_prediction = oof_predictions(
+        model, train[features], train[target], groups, n_splits=n_splits, n_jobs=n_jobs
+    )
+    model.fit(train[features], train[target])
 
-    card: dict[str, Any] = {
-        "time_constants_s": list(TIME_CONSTANTS_S),
-        "sample_period_s": SAMPLE_PERIOD_S,
-        "train_sessions": split["train"],
-        "test_sessions": split["test"],
-        "check_tolerance": CHECK_TOLERANCE,
-        "versions": runtime_versions(),
-        "models": {},
+    path = models_dir / f"{name}.onnx"
+    export_onnx(model, len(features), path)
+    test_prediction = OnnxPredictor(path, features).predict(test[features])
+    export_error = float(np.abs(test_prediction - model.predict(test[features])).max())
+    if export_error > CHECK_TOLERANCE:
+        raise RuntimeError(
+            f"Модель {name}: после выгрузки ответы расходятся на {export_error:.3g} °C"
+        )
+
+    entry: dict[str, Any] = {
+        "title": spec["title"],
+        "target": target,
+        "algorithm": spec["algorithm"],
+        "params": params,
+        "features": features,
+        "cv_metrics": regression_metrics(train[target], cv_prediction),
+        "test_metrics": regression_metrics(test[target], test_prediction),
+        "onnx_file": path.name,
+        "onnx_sha256": file_sha256(path),
+        "export_max_difference": export_error,
+        "control_samples": _control_samples(test, features, model),
     }
-
-    for name, spec in model_specs().items():
-        features, target = spec["features"], spec["target"]
-        params: dict[str, Any] = {}
-        if spec["algorithm"] == "ridge":
-            params, _ = tune(
-                "ridge", train[features], train[target], groups, n_splits=n_splits, n_jobs=n_jobs
-            )
-        model = build_model(spec["algorithm"], **params)
-        cv_prediction = oof_predictions(
-            model, train[features], train[target], groups, n_splits=n_splits, n_jobs=n_jobs
-        )
-        model.fit(train[features], train[target])
-
-        path = models_dir / f"{name}.onnx"
-        export_onnx(model, len(features), path)
-        predictor = OnnxPredictor(path, features)
-        test_prediction = predictor.predict(test[features])
-        export_error = float(
-            np.abs(test_prediction - model.predict(test[features])).max()
-        )
-        if export_error > CHECK_TOLERANCE:
-            raise RuntimeError(
-                f"Модель {name}: после выгрузки ответы расходятся на {export_error:.3g} °C"
-            )
-
-        entry: dict[str, Any] = {
-            "title": spec["title"],
-            "target": target,
-            "algorithm": spec["algorithm"],
-            "params": params,
-            "features": features,
-            "cv_metrics": regression_metrics(train[target], cv_prediction),
-            "test_metrics": regression_metrics(test[target], test_prediction),
-            "onnx_file": path.name,
-            "onnx_sha256": file_sha256(path),
-            "export_max_difference": export_error,
-            "control_samples": _control_samples(test, features, model),
+    if spec.get("sensor_check"):
+        entry["sensor_check"] = {
+            "alarm_threshold_c": _check_threshold(train, target, cv_prediction, window_s),
+            "residual_tau_s": RESIDUAL_TAU_S,
+            "window_s": window_s,
+            "target_false_alarm_rate": FALSE_ALARM_RATE,
         }
-        if spec.get("sensor_check"):
-            entry["sensor_check"] = {
-                "alarm_threshold_c": _check_threshold(train, target, cv_prediction, window_s),
-                "residual_tau_s": RESIDUAL_TAU_S,
-                "window_s": window_s,
-                "target_false_alarm_rate": FALSE_ALARM_RATE,
-            }
-        card["models"][name] = entry
-        if verbose:
-            metrics = entry["test_metrics"]
-            print(
-                f"{name}: тест MAE {metrics['mae']:.2f} °C, p95 {metrics['p95']:.2f} °C, "
-                f"расхождение после выгрузки {export_error:.1e}"
-            )
+    return entry
 
+
+def _write_artifacts(card: dict[str, Any], models_dir: Path) -> None:
+    """Записывает карточку моделей и файл версий для их выполнения."""
     (models_dir / CARD_NAME).write_text(
         json.dumps(card, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
     )
@@ -209,13 +200,47 @@ def train_all(
         f"onnxruntime=={versions['onnxruntime']}\n",
         encoding="utf-8",
     )
+
+
+def train_all(
+    data: pd.DataFrame,
+    split: dict[str, list[int]],
+    models_dir: Path = MODELS_DIR,
+    thin_every: int = THIN_EVERY,
+    n_splits: int = N_SPLITS,
+    window_s: float = CHECK_WINDOW_S,
+    n_jobs: int = -1,
+    verbose: bool = True,
+) -> dict[str, Any]:
+    """Обучает все модели, выгружает их и возвращает описание."""
+    models_dir.mkdir(parents=True, exist_ok=True)
+    train_full, test = apply_split(data, split)
+    train = thin(train_full, thin_every)
+
+    card: dict[str, Any] = {
+        "time_constants_s": list(TIME_CONSTANTS_S),
+        "sample_period_s": SAMPLE_PERIOD_S,
+        "train_sessions": split["train"],
+        "test_sessions": split["test"],
+        "check_tolerance": CHECK_TOLERANCE,
+        "versions": runtime_versions(),
+        "models": {},
+    }
+    for name, spec in model_specs().items():
+        entry = _train_model(name, spec, train, test, models_dir, n_splits, window_s, n_jobs)
+        card["models"][name] = entry
+        if verbose:
+            metrics = entry["test_metrics"]
+            print(
+                f"{name}: тест MAE {metrics['mae']:.2f} °C, p95 {metrics['p95']:.2f} °C, "
+                f"расхождение после выгрузки {entry['export_max_difference']:.1e}"
+            )
+
+    _write_artifacts(card, models_dir)
     return card
 
 
 def main() -> None:
-    from src.db import connect
-    from src.models.dataset import load_features, load_split
-
     with connect() as conn:
         data = load_features(conn)
     train_all(data, load_split())

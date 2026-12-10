@@ -1,4 +1,4 @@
-"""Тесты обучения, выгрузки, загрузки с проверкой и проверки датчиков."""
+"""Тесты обучения, выгрузки моделей и их загрузки с проверкой."""
 
 import json
 
@@ -15,15 +15,6 @@ from src.models.runtime import (
     OnnxPredictor,
     load_model,
     load_models,
-)
-from src.models.sensor_check import (
-    SensorCheck,
-    calibrate_threshold,
-    detect,
-    evaluate_detection,
-    inject_fault,
-    smooth_residual,
-    window_peaks,
 )
 from src.models.train import model_specs, runtime_versions, train_all
 
@@ -45,8 +36,14 @@ def trained(features, tmp_path_factory):
     models_dir = tmp_path_factory.mktemp("models")
     split = {"train": [1, 2, 3, 4], "test": [5, 6]}
     card = train_all(
-        features, split, models_dir, thin_every=5, n_splits=2, window_s=120.0,
-        n_jobs=1, verbose=False,
+        features,
+        split,
+        models_dir,
+        thin_every=5,
+        n_splits=2,
+        window_s=120.0,
+        n_jobs=1,
+        verbose=False,
     )
     return models_dir, card
 
@@ -164,143 +161,3 @@ def test_load_unknown_model(trained):
 
     with pytest.raises(KeyError):
         load_model("no_such_model", models_dir)
-
-
-# Проверка датчиков
-
-T = np.arange(0, 600, 0.5)
-TRUE = 60.0 + 10.0 * np.sin(T / 120.0)
-
-
-def test_inject_offset():
-    faulty = inject_fault(TRUE, T, "offset", start_s=300.0, magnitude=15.0)
-
-    np.testing.assert_allclose(faulty[T < 300], TRUE[T < 300])
-    np.testing.assert_allclose(faulty[T >= 300], TRUE[T >= 300] + 15.0)
-
-
-def test_inject_stuck():
-    faulty = inject_fault(TRUE, T, "stuck", start_s=300.0)
-
-    assert np.ptp(faulty[T >= 300]) == 0.0
-    assert faulty[-1] == TRUE[T >= 300][0]
-
-
-def test_inject_drift():
-    faulty = inject_fault(TRUE, T, "drift", start_s=300.0, magnitude=2.0)
-
-    # Через две минуты после начала дрейфа показание ушло на 4 градуса.
-    assert (faulty - TRUE)[T == 420.0][0] == pytest.approx(4.0)
-    assert (faulty - TRUE)[T == 300.0][0] == pytest.approx(0.0)
-
-
-def test_inject_does_not_modify_input_and_rejects_unknown_kind():
-    original = TRUE.copy()
-    inject_fault(TRUE, T, "offset", 0.0, 5.0)
-
-    np.testing.assert_array_equal(TRUE, original)
-    with pytest.raises(ValueError, match="Неизвестный вид"):
-        inject_fault(TRUE, T, "noise", 0.0)
-
-
-def test_inject_after_end_changes_nothing():
-    np.testing.assert_array_equal(inject_fault(TRUE, T, "offset", 10_000.0, 5.0), TRUE)
-
-
-def test_detect_finds_offset_and_ignores_short_spike():
-    predicted = TRUE
-    with_offset = inject_fault(TRUE, T, "offset", 300.0, 15.0)
-    with_spike = TRUE.copy()
-    with_spike[400] += 15.0
-
-    alarm_offset = detect(with_offset, predicted, T, threshold=5.0)
-    alarm_spike = detect(with_spike, predicted, T, threshold=5.0)
-
-    assert not alarm_offset[T < 300].any()
-    assert alarm_offset[T > 330].all()
-    assert not alarm_spike.any()
-
-
-def test_smooth_residual_follows_constant():
-    np.testing.assert_allclose(smooth_residual(np.full(50, 3.0), np.arange(50.0)), 3.0)
-
-
-def test_window_peaks_and_threshold():
-    rng = np.random.default_rng(0)
-    measured = TRUE + rng.normal(0.0, 0.5, len(T))
-
-    peaks = window_peaks(measured, TRUE, T, window_s=100.0)
-    threshold = calibrate_threshold(peaks, false_alarm_rate=0.2)
-
-    assert len(peaks) == 6
-    assert (peaks > threshold).sum() == 1
-
-
-def test_window_peaks_drops_incomplete_last_window():
-    t_s = np.arange(0, 650, 0.5)
-    values = np.zeros(len(t_s))
-
-    # 650 секунд это шесть полных окон по 100 секунд и неполное седьмое.
-    assert len(window_peaks(values, values, t_s, window_s=100.0)) == 6
-
-
-def test_stream_check_matches_batch():
-    measured = inject_fault(TRUE, T, "offset", 300.0, 15.0)
-    batch = detect(measured, TRUE, T, threshold=5.0)
-    check = SensorCheck(threshold=5.0)
-
-    stream = [check.update(m, p, t)["alarm"] for m, p, t in zip(measured, TRUE, T)]
-
-    assert stream == list(batch)
-
-
-def test_evaluate_detection_counts_windows_and_faults():
-    t_s = np.arange(0, 1800, 0.5)
-    true = 60.0 + 10.0 * np.sin(t_s / 300.0)
-    measured = true + np.random.default_rng(1).normal(0.0, 0.3, len(t_s))
-
-    records = pd.DataFrame(
-        evaluate_detection(
-            measured, true, t_s, threshold=3.0,
-            faults=[("offset", 15.0), ("offset", 1.0), ("drift", 5.0)],
-            window_s=600.0, lead_s=60.0,
-        )
-    )
-
-    # Три окна по десять минут, в каждом исправный вариант и три неисправности.
-    assert len(records) == 12
-    clean = records[records["kind"] == "clean"]
-    assert not clean["alarm"].any()
-    big = records[(records["kind"] == "offset") & (records["magnitude"] == 15.0)]
-    assert big["alarm"].all()
-    # Смещение на 15 градусов при пороге 3 находится за несколько секунд.
-    assert big["delay_s"].max() < 15.0
-    small = records[(records["kind"] == "offset") & (records["magnitude"] == 1.0)]
-    assert not small["alarm"].any()
-    assert small["delay_s"].isna().all()
-    drift = records[records["kind"] == "drift"]
-    assert drift["alarm"].all()
-    # Дрейф 5 градусов в минуту пересекает порог 3 градуса примерно через 36 секунд
-    # плюс запаздывание сглаживания.
-    assert 30.0 < drift["delay_s"].mean() < 90.0
-
-
-def test_evaluate_detection_with_range_check():
-    """Проверка диапазона находит только выход за границы, а уход внутри диапазона пропускает."""
-    t_s = np.arange(0, 1200, 0.5)
-    measured = 60.0 + 10.0 * np.sin(t_s / 300.0)
-
-    records = pd.DataFrame(
-        evaluate_detection(
-            measured, measured, t_s, threshold=0.0,
-            faults=[("offset", 15.0), ("offset", 200.0), ("stuck", 0.0)],
-            window_s=600.0, lead_s=60.0, range_limits=(-50.0, 250.0),
-        )
-    )
-
-    assert len(records) == 8
-    assert not records[records["kind"] == "clean"]["alarm"].any()
-    by_size = records[records["kind"] == "offset"].groupby("magnitude")["alarm"].mean()
-    assert by_size[15.0] == 0.0
-    assert by_size[200.0] == 1.0
-    assert not records[records["kind"] == "stuck"]["alarm"].any()

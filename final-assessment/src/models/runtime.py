@@ -1,6 +1,6 @@
 """Загрузка и выполнение выгруженных моделей.
 
-Модуль намеренно не зависит от scikit-learn: для работы модели достаточно
+Модуль не зависит от scikit-learn: для работы модели достаточно
 numpy и onnxruntime. Его использует API, и так же модель может выполняться
 в стороннем приложении.
 
@@ -18,6 +18,7 @@ from typing import Mapping, Sequence
 
 import numpy as np
 import onnxruntime as ort
+from numpy.typing import ArrayLike
 
 from src.config import PROJECT_ROOT
 
@@ -42,12 +43,10 @@ class OnnxPredictor:
     def __init__(self, path: Path, features: Sequence[str]) -> None:
         self.path = Path(path)
         self.features = list(features)
-        self._session = ort.InferenceSession(
-            str(self.path), providers=["CPUExecutionProvider"]
-        )
+        self._session = ort.InferenceSession(str(self.path), providers=["CPUExecutionProvider"])
         self._input_name = self._session.get_inputs()[0].name
 
-    def predict(self, X) -> np.ndarray:
+    def predict(self, X: ArrayLike) -> np.ndarray:
         """Прогноз для таблицы признаков: строки это отсчеты, столбцы в порядке features."""
         array = np.asarray(X, dtype=np.float64)
         if array.ndim == 1:

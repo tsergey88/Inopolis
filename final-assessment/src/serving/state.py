@@ -19,6 +19,8 @@ STATE_TTL_S = 24 * 3600
 
 
 class StateStore(Protocol):
+    """Хранилище состояния автомобилей по идентификатору."""
+
     def get(self, vehicle_id: str) -> VehicleState | None: ...
     def set(self, vehicle_id: str, state: VehicleState) -> None: ...
     def delete(self, vehicle_id: str) -> bool: ...
@@ -65,7 +67,7 @@ class RedisStateStore:
         # scan_iter обходит ключи порциями и не блокирует Redis, в отличие от keys.
         keys = self._client.scan_iter(match=STATE_PREFIX + "*")
         names = (key.decode() if isinstance(key, bytes) else key for key in keys)
-        return sorted(name[len(STATE_PREFIX):] for name in names)
+        return sorted(name[len(STATE_PREFIX) :] for name in names)
 
 
 class BufferedStateStore:

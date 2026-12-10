@@ -10,7 +10,6 @@
 from __future__ import annotations
 
 import argparse
-import time
 from pathlib import Path
 
 import psycopg
@@ -26,6 +25,7 @@ from src.features.build import (
     feature_names,
     features_ddl,
 )
+from src.utils.timing import Stopwatch
 
 CLEANED_COLUMNS = list(KEY_COLUMNS) + list(RAW_SIGNALS)
 FEATURE_COLUMNS = list(KEY_COLUMNS) + feature_names() + list(TARGET_COLUMNS)
@@ -43,8 +43,7 @@ def list_profiles(conn: psycopg.Connection, table: str) -> list[int]:
     """Номера сессий, которые есть в таблице."""
     frame = read_frame(
         conn,
-        f"SELECT DISTINCT profile_id FROM {table} "
-        "WHERE profile_id IS NOT NULL ORDER BY profile_id",
+        f"SELECT DISTINCT profile_id FROM {table} WHERE profile_id IS NOT NULL ORDER BY profile_id",
     )
     return [int(value) for value in frame["profile_id"]]
 
@@ -105,27 +104,27 @@ def run_pipeline(conn: psycopg.Connection, csv_path: Path | None) -> dict[str, i
     init_schema(conn)
 
     if csv_path is not None:
-        started = time.perf_counter()
-        counts["raw"] = load_csv(conn, csv_path)
-        print(f"raw: {counts['raw']} строк, {time.perf_counter() - started:.1f} с")
+        with Stopwatch() as timer:
+            counts["raw"] = load_csv(conn, csv_path)
+        print(f"raw: {counts['raw']} строк, {timer.seconds:.1f} с")
 
-    started = time.perf_counter()
-    reports = run_cleaning(conn)
+    with Stopwatch() as timer:
+        reports = run_cleaning(conn)
     counts["cleaned"] = sum(report.rows_out for report in reports)
     dropped = sum(report.rows_dropped for report in reports)
     fixed = sum(report.interpolated for report in reports)
     print(
         f"cleaned: {counts['cleaned']} строк, восстановлено значений {fixed}, "
-        f"удалено строк {dropped}, {time.perf_counter() - started:.1f} с"
+        f"удалено строк {dropped}, {timer.seconds:.1f} с"
     )
 
-    started = time.perf_counter()
-    run_enrichment(conn)
-    print(f"enriched: готово, {time.perf_counter() - started:.1f} с")
+    with Stopwatch() as timer:
+        run_enrichment(conn)
+    print(f"enriched: готово, {timer.seconds:.1f} с")
 
-    started = time.perf_counter()
-    counts["features"] = run_features(conn)
-    print(f"features: {counts['features']} строк, {time.perf_counter() - started:.1f} с")
+    with Stopwatch() as timer:
+        counts["features"] = run_features(conn)
+    print(f"features: {counts['features']} строк, {timer.seconds:.1f} с")
     return counts
 
 

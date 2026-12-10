@@ -25,11 +25,11 @@ class CleaningReport:
     profile_id: int
     rows_in: int = 0
     duplicates_removed: int = 0  # повторы по row_id (повторная загрузка файла)
-    repeated_rows: int = 0       # соседние строки с одинаковыми значениями, не удаляются
-    out_of_range: int = 0        # значения вне физических границ
-    spikes: int = 0              # сбои датчиков температуры
-    interpolated: int = 0        # значения, восстановленные интерполяцией
-    rows_dropped: int = 0        # строки, которые восстановить не удалось
+    repeated_rows: int = 0  # соседние строки с одинаковыми значениями, не удаляются
+    out_of_range: int = 0  # значения вне физических границ
+    spikes: int = 0  # сбои датчиков температуры
+    interpolated: int = 0  # значения, восстановленные интерполяцией
+    rows_dropped: int = 0  # строки, которые восстановить не удалось
     rows_out: int = 0
 
     def as_dict(self) -> dict[str, int]:
@@ -77,7 +77,6 @@ def clean_session(
     if df.empty:
         return df.assign(step=pd.Series(dtype=int), t_s=pd.Series(dtype=float)), report
 
-    # 1. Дубликаты по ключу строки.
     df = df.sort_values("row_id", kind="stable")
     duplicated = df.duplicated(subset="row_id", keep="first")
     report.duplicates_removed = int(duplicated.sum())
@@ -92,7 +91,6 @@ def clean_session(
     df["step"] = np.arange(len(df), dtype=int)
     df["t_s"] = df["step"] * SAMPLE_PERIOD_S
 
-    # 2. Значения вне физических границ.
     for name, (low, high) in limits.items():
         if name not in data:
             continue
@@ -100,7 +98,7 @@ def clean_session(
         report.out_of_range += int(bad.sum())
         data.loc[bad, name] = np.nan
 
-    # 3. Сбои датчиков температуры: отклонение от скользящей медианы больше порога.
+    # Сбои датчиков температуры: отклонение от скользящей медианы больше порога.
     for name in TEMPERATURE_SIGNALS:
         if name not in data:
             continue
@@ -109,7 +107,7 @@ def clean_session(
         report.spikes += int(spike.sum())
         data.loc[spike, name] = np.nan
 
-    # 4. Короткие пропуски восстанавливаем, строки с длинными удаляем.
+    # Короткие пропуски восстанавливаем, строки с длинными удаляем.
     missing_total = int(data.isna().sum().sum())
     for name in signals:
         data[name] = _interpolate_short_gaps(data[name], max_gap)

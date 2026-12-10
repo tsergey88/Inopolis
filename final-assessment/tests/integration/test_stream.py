@@ -11,11 +11,11 @@ import uuid
 
 import pytest
 
-from src.config import SQL_DIR
+from src.config import SQL_DIR, get_redis_url
 from src.db import connect, read_frame, run_sql_file
 from src.serving.engine import Engine
 from src.serving.state import BufferedStateStore, InferenceService, RedisStateStore
-from streaming.config import ensure_topics, kafka_bootstrap, redis_url
+from streaming.config import ensure_topics, kafka_bootstrap
 from streaming.consumer import PostgresSink, StreamProcessor, consumer_config
 from streaming.producer import TelemetryProducer, replay
 from streaming.simulator import load_sample, to_messages
@@ -50,10 +50,10 @@ def kafka():
 @pytest.fixture(scope="module")
 def redis_client():
     redis = pytest.importorskip("redis")
-    if not redis_url():
+    if not get_redis_url():
         pytest.skip("Адрес Redis не задан, тест потока пропущен")
     # Отдельная база Redis для теста: рабочие сервисы хранят состояние в базе 0.
-    test_url = redis_url().rsplit("/", 1)[0] + "/15"
+    test_url = get_redis_url().rsplit("/", 1)[0] + "/15"
     client = redis.Redis.from_url(test_url, decode_responses=True)
     try:
         client.ping()
@@ -85,8 +85,13 @@ def test_stream_end_to_end(test_database, kafka, redis_client):
         consumer = confluent_kafka.Consumer(consumer_config(bootstrap, group))
         consumer.subscribe([topics["telemetry_topic"]])
         processor = StreamProcessor(
-            consumer, InferenceService(engine, store), store, PostgresSink(conn),
-            publish=lambda result: published.append(result) if result["vehicle_id"] == vehicle_id else None,
+            consumer,
+            InferenceService(engine, store),
+            store,
+            PostgresSink(conn),
+            publish=lambda result: (
+                published.append(result) if result["vehicle_id"] == vehicle_id else None
+            ),
         )
         try:
             deadline = time.monotonic() + 90
@@ -136,7 +141,10 @@ def test_stream_end_to_end(test_database, kafka, redis_client):
         found = False
         while not found and time.monotonic() < deadline:
             for message in dlq.consume(100, 1.0):
-                if message.error() is None and json.loads(message.value())["vehicle_id"] == vehicle_id:
+                if (
+                    message.error() is None
+                    and json.loads(message.value())["vehicle_id"] == vehicle_id
+                ):
                     found = True
     finally:
         dlq.close()
@@ -168,7 +176,9 @@ def test_producer_sends_session_from_database(test_database, kafka, tmp_path):
     assert stats.sent == stats.delivered == 400
     assert stats.dead_letter == 0
 
-    consumer = confluent_kafka.Consumer(consumer_config(bootstrap, f"db-check-{uuid.uuid4().hex[:8]}"))
+    consumer = confluent_kafka.Consumer(
+        consumer_config(bootstrap, f"db-check-{uuid.uuid4().hex[:8]}")
+    )
     consumer.subscribe([topics["telemetry_topic"]])
     received = []
     deadline = time.monotonic() + 60

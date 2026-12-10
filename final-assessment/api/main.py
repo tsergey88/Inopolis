@@ -20,20 +20,28 @@ import os
 from contextlib import asynccontextmanager, suppress
 from typing import Any
 
+import redis
+import redis.asyncio as aioredis
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
+from src.config import get_redis_url
 from src.serving.engine import Engine
 from src.serving.schemas import Estimate, Sample, VehicleInfo
 from src.serving.state import InferenceService, InMemoryStateStore, RedisStateStore
-
-PREDICTIONS_CHANNEL = "predictions:"
-# Пауза перед повторной подпиской на прогнозы после обрыва связи с Redis, с.
-RELAY_RETRY_S = 2.0
+from streaming.config import PREDICTIONS_CHANNEL
 
 logger = logging.getLogger(__name__)
+
+# Пауза перед повторной подпиской на прогнозы после обрыва связи с Redis, с.
+RELAY_RETRY_S = 2.0
+# Наибольшее число отсчетов в пакетном запросе: 2000 отсчетов это около 17 минут
+# записи. Ограничение не дает одному запросу надолго занять цикл событий.
 MAX_BATCH = 2000
+# Сколько прогнозов может ждать отправки одному клиенту WebSocket. Если клиент
+# не успевает их забирать, самые старые отбрасываются.
+CLIENT_QUEUE_SIZE = 1000
 
 
 class Broadcaster:
@@ -43,7 +51,7 @@ class Broadcaster:
         self._queues: dict[str, set[asyncio.Queue]] = {}
 
     def subscribe(self, vehicle_id: str) -> asyncio.Queue:
-        queue: asyncio.Queue = asyncio.Queue(maxsize=1000)
+        queue: asyncio.Queue = asyncio.Queue(maxsize=CLIENT_QUEUE_SIZE)
         self._queues.setdefault(vehicle_id, set()).add(queue)
         return queue
 
@@ -64,6 +72,8 @@ class Broadcaster:
 
 
 class ModelInfo(BaseModel):
+    """Описание загруженной модели из карточки моделей."""
+
     name: str
     title: str
     target: str
@@ -76,6 +86,8 @@ class ModelInfo(BaseModel):
 
 
 class Health(BaseModel):
+    """Состояние сервиса: загруженные модели и вид хранилища состояния."""
+
     status: str
     models: list[str]
     state_store: str
@@ -83,8 +95,6 @@ class Health(BaseModel):
 
 async def _relay_from_redis(app: FastAPI, redis_url: str) -> None:
     """Пересылает прогнозы обработчика потока из Redis клиентам WebSocket."""
-    import redis.asyncio as aioredis
-
     # При обрыве связи с Redis подписка восстанавливается после паузы,
     # иначе клиенты WebSocket молча перестали бы получать прогнозы.
     while True:
@@ -119,7 +129,7 @@ def _relay_message(app: FastAPI, data: str) -> None:
 
 def create_app(service: InferenceService | None = None, redis_url: str | None = None) -> FastAPI:
     """Создает приложение. В тестах сюда передается готовый сервис без Redis."""
-    redis_url = redis_url if redis_url is not None else os.getenv("REDIS_URL", "")
+    redis_url = redis_url if redis_url is not None else get_redis_url()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -128,8 +138,6 @@ def create_app(service: InferenceService | None = None, redis_url: str | None = 
             app.state.service = service
             app.state.store_name = "memory"
         elif redis_url:
-            import redis
-
             store = RedisStateStore(redis.Redis.from_url(redis_url, decode_responses=True))
             app.state.service = InferenceService(Engine.load(), store)
             app.state.store_name = "redis"
@@ -165,9 +173,9 @@ def create_app(service: InferenceService | None = None, redis_url: str | None = 
         app.state.latest[result["vehicle_id"]] = result
         app.state.broadcaster.publish(result["vehicle_id"], result)
 
-    # Обработчики объявлены асинхронными намеренно: они выполняются в основном
-    # цикле событий, поэтому могут безопасно класть сообщения в очереди WebSocket.
-    # Сама обработка отсчета занимает доли миллисекунды и цикл не задерживает.
+    # Обработчики асинхронные: они выполняются в основном цикле событий, поэтому
+    # могут безопасно класть сообщения в очереди WebSocket. Сама обработка
+    # отсчета занимает доли миллисекунды и цикл не задерживает.
 
     @app.get("/health", response_model=Health, summary="Состояние сервиса")
     async def health() -> Health:
@@ -192,14 +200,16 @@ def create_app(service: InferenceService | None = None, redis_url: str | None = 
 
     @app.post("/predict", response_model=Estimate, summary="Оценка по одному отсчету")
     async def predict(sample: Sample) -> dict[str, Any]:
-        """Принимает один отсчет сигналов и возвращает оценку температуры ротора
-        и состояние датчиков статора. Сервис помнит предысторию автомобиля,
-        поэтому отсчеты одного автомобиля нужно присылать по порядку."""
+        """Оценка температуры ротора и состояние датчиков статора по одному отсчету.
+
+        Сервис помнит предысторию автомобиля, поэтому отсчеты одного автомобиля
+        нужно присылать по порядку. Повторный отсчет отклоняется с кодом 409.
+        """
         result = app.state.service.handle(sample.model_dump())
         if result is None:
             raise HTTPException(
                 status_code=409,
-                detail="Отсчет не новее уже обработанного в этой сессии",
+                detail="Время отсчета не позже последнего обработанного в этой сессии",
             )
         remember(result)
         return result
@@ -223,7 +233,9 @@ def create_app(service: InferenceService | None = None, redis_url: str | None = 
     @app.get("/vehicles", response_model=list[VehicleInfo], summary="Известные автомобили")
     async def vehicles() -> list[dict[str, Any]]:
         """Автомобили, от которых сервис получал данные, с описанием.
-        В список попадают и автомобили, обработанные потоком из Kafka."""
+
+        В список попадают и автомобили, обработанные потоком из Kafka.
+        """
         return app.state.service.vehicles()
 
     @app.get(
@@ -232,6 +244,7 @@ def create_app(service: InferenceService | None = None, redis_url: str | None = 
         summary="Последняя оценка для автомобиля",
     )
     async def latest(vehicle_id: str) -> dict[str, Any]:
+        """Последний ответ по автомобилю: от API или от обработчика потока."""
         if vehicle_id not in app.state.latest:
             raise HTTPException(status_code=404, detail="Для этого автомобиля оценок еще нет")
         return app.state.latest[vehicle_id]

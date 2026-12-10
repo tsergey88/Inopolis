@@ -1,17 +1,9 @@
 """Ядро обслуживания: один отсчет сигналов на входе, оценка и состояние датчиков на выходе.
 
-Порядок обработки отсчета:
-1. Обновляются признаки со сглаживанием.
-2. Для каждого датчика статора считается прогноз его показания и расхождение.
-3. Если расхождение какого-то датчика превысило порог, оценка ротора берется
-   от резервной модели, которая датчики статора не использует. Основная модель
-   почти один к одному повторяет ошибку датчика обмотки, поэтому доверять ей
-   при неисправном датчике нельзя.
-4. Первые минуты после подключения оценка помечается как менее точная:
-   скользящие средние еще не накопились.
-
-Состояние по каждому автомобилю хранится отдельно и сохраняется в словарь,
-поэтому его можно держать во внешнем хранилище.
+Каждый датчик статора сверяется с прогнозом модели проверки. Если расхождение
+какого-то датчика превысило порог, оценку ротора дает резервная модель без
+датчиков статора: основная почти один к одному повторяет ошибку датчика обмотки.
+Состояние автомобиля сохраняется в словарь, поэтому его можно держать во внешнем хранилище.
 """
 
 from __future__ import annotations
@@ -21,33 +13,24 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping
 
-from src.config import PROJECT_ROOT, STATOR_TARGETS
-from src.feature_store.magnets import magnet_indicators
+from src.config import MAGNET_SERIES_PATH, STATOR_TARGETS
 from src.features.build import FeatureState
+from src.features.magnet_physics import magnet_indicators
 from src.models.runtime import MODELS_DIR, OnnxPredictor, load_card, load_models
 from src.models.sensor_check import SensorCheck
-
-MAGNETS_PATH = PROJECT_ROOT / "data" / "samples" / "magnet_series.json"
 
 MAIN_MODEL = "rotor_pm"
 FALLBACK_MODEL = "rotor_pm_fallback"
 # Предупреждение о нагреве магнитов: запас до предела по оценке ротора меньше
-# суммы двух частей. Расчет в разделе 7 ноутбука 04.
-# Резерв времени 15 °C. Горячий ротор (выше 90 °C) в обучающих сессиях за
-# 5 минут нагревался не больше чем на 7,8 °C, поэтому от предупреждения до
-# предела проходит больше 5 минут даже при самом быстром нагреве: достаточно,
-# чтобы снизить нагрузку.
+# резерва времени (при самом быстром нагреве в данных больше 5 минут до предела)
+# плюс поправка на занижение оценки горячего ротора. Обоснование в ноутбуке 04, раздел 7.
 MAGNET_TIME_RESERVE_C = 15.0
-# Поправка на ошибку оценки 8 °C. На горячем роторе модель занижает температуру
-# и тем самым завышает запас. 95-й процентиль завышения выше 80 °C на
-# перекрестной проверке 7,6 °C, округлен вверх. Поправка подобрана для основной
-# модели; у резервной модели ошибка больше, и при ее работе предупреждение
-# остается ориентиром.
 MAGNET_ERROR_ALLOWANCE_C = 8.0
 MAGNET_WARNING_MARGIN_C = MAGNET_TIME_RESERVE_C + MAGNET_ERROR_ALLOWANCE_C
 
-# Время после подключения, в течение которого оценка ротора менее точна.
-# Получено в ноутбуке 04: ошибка сравнивается с обычной через 20-40 минут.
+# Время после подключения, в течение которого оценка ротора менее точна:
+# скользящие средние еще не накопились. По ноутбуку 04 разница с ошибкой
+# при полной истории опускается ниже 1 °C через 20-40 минут.
 WARMUP_S = 1200.0
 
 
@@ -63,6 +46,7 @@ class VehicleState:
     description: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
+        """Состояние в виде словаря, который можно сохранить в JSON."""
         return {
             "features": self.features.to_dict(),
             "checks": {name: check.to_dict() for name, check in self.checks.items()},
@@ -74,6 +58,7 @@ class VehicleState:
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> "VehicleState":
+        """Восстанавливает состояние из словаря to_dict."""
         return cls(
             features=FeatureState.from_dict(data["features"]),
             checks={name: SensorCheck.from_dict(item) for name, item in data["checks"].items()},
@@ -105,8 +90,8 @@ class Engine:
     def load(cls, models_dir: Path = MODELS_DIR) -> "Engine":
         """Загружает модели с проверкой контрольных сумм и контрольных примеров."""
         magnets = None
-        if MAGNETS_PATH.exists():
-            magnets = json.loads(MAGNETS_PATH.read_text(encoding="utf-8"))
+        if MAGNET_SERIES_PATH.exists():
+            magnets = json.loads(MAGNET_SERIES_PATH.read_text(encoding="utf-8"))
         return cls(models=load_models(models_dir), card=load_card(models_dir), magnets=magnets)
 
     def magnet_status(self, rotor_c: float) -> dict[str, Any] | None:
@@ -149,9 +134,46 @@ class Engine:
 
         Отсчет той же сессии, который не новее уже обработанного, считается
         повторной доставкой: он пропускается, вместо ответа возвращается None.
-        Так повтор сообщения из Kafka не искажает сглаженные признаки.
+        Без идентификатора сессии повтором считается только отсчет с тем же
+        временем, что у последнего. Так повтор сообщения не искажает сглаженные признаки.
         """
         t_s = float(sample["t_s"])
+        advanced = self._advance_session(state, sample, t_s)
+        if advanced is None:
+            return None, state
+        state = advanced
+
+        features = state.features.update(sample, t_s)
+        for sensor in STATOR_TARGETS:
+            features[sensor] = float(sample[sensor])
+        sensors = self._check_sensors(state, features, sample, t_s)
+        sensor_alarm = any(item["alarm"] for item in sensors.values())
+
+        model_used = FALLBACK_MODEL if sensor_alarm else MAIN_MODEL
+        rotor_estimate = self.models[model_used].predict_one(features)
+        elapsed = t_s - state.first_t
+        warmup_left = max(WARMUP_S - elapsed, 0.0)
+        result = {
+            "vehicle_id": sample.get("vehicle_id", ""),
+            "session_id": sample.get("session_id"),
+            "t_s": t_s,
+            "rotor_estimate": rotor_estimate,
+            "magnet": self.magnet_status(rotor_estimate),
+            "model_used": model_used,
+            "low_confidence": bool(sensor_alarm or warmup_left > 0),
+            "elapsed_s": elapsed,
+            "warmup_left_s": warmup_left,
+            "sensor_alarm": sensor_alarm,
+            "suspect_sensor": self._suspect_sensor(sensors) if sensor_alarm else None,
+            "sensors": sensors,
+            "reference_pm": sample.get("reference_pm"),
+        }
+        return result, state
+
+    def _advance_session(
+        self, state: VehicleState, sample: Mapping[str, Any], t_s: float
+    ) -> VehicleState | None:
+        """Относит отсчет к текущей или новой сессии; None для повторного отсчета."""
         session_id = sample.get("session_id")
         if state.last_t is not None:
             new_session = session_id != state.session_id or (
@@ -162,19 +184,24 @@ class Engine:
                 description = state.description
                 state = self.new_state()
                 state.description = description
-            elif session_id is not None and t_s <= state.last_t:
-                return None, state
+            elif t_s <= state.last_t:
+                return None
         if sample.get("description"):
             state.description = sample["description"]
         if state.first_t is None:
             state.first_t = t_s
             state.session_id = session_id
         state.last_t = t_s
+        return state
 
-        features = state.features.update(sample, t_s)
-        for sensor in STATOR_TARGETS:
-            features[sensor] = float(sample[sensor])
-
+    def _check_sensors(
+        self,
+        state: VehicleState,
+        features: Mapping[str, float],
+        sample: Mapping[str, Any],
+        t_s: float,
+    ) -> dict[str, dict[str, Any]]:
+        """Сверяет каждый датчик статора с прогнозом его модели проверки."""
         sensors: dict[str, dict[str, Any]] = {}
         for sensor in STATOR_TARGETS:
             predicted = self.models[f"check_{sensor}"].predict_one(features)
@@ -186,29 +213,13 @@ class Engine:
                 "threshold": self.thresholds[sensor],
                 "alarm": bool(outcome["alarm"]),
             }
+        return sensors
 
-        sensor_alarm = any(item["alarm"] for item in sensors.values())
-        suspect = None
-        if sensor_alarm:
-            # Неисправный датчик искажает и проверки соседних датчиков, поэтому
-            # подозреваемым считается тот, у кого расхождение относительно порога больше.
-            suspect = max(sensors, key=lambda s: abs(sensors[s]["residual"]) / sensors[s]["threshold"])
+    @staticmethod
+    def _suspect_sensor(sensors: Mapping[str, Mapping[str, Any]]) -> str:
+        """Датчик с наибольшим расхождением относительно своего порога.
 
-        model_used = FALLBACK_MODEL if sensor_alarm else MAIN_MODEL
-        elapsed = t_s - state.first_t
-        rotor_estimate = self.models[model_used].predict_one(features)
-        result = {
-            "vehicle_id": sample.get("vehicle_id", ""),
-            "session_id": session_id,
-            "t_s": t_s,
-            "rotor_estimate": rotor_estimate,
-            "magnet": self.magnet_status(rotor_estimate),
-            "model_used": model_used,
-            "low_confidence": bool(sensor_alarm or elapsed < WARMUP_S),
-            "elapsed_s": elapsed,
-            "sensor_alarm": sensor_alarm,
-            "suspect_sensor": suspect,
-            "sensors": sensors,
-            "reference_pm": sample.get("reference_pm"),
-        }
-        return result, state
+        Неисправный датчик искажает и проверки соседних датчиков, поэтому
+        сработать могут несколько проверок сразу.
+        """
+        return max(sensors, key=lambda s: abs(sensors[s]["residual"]) / sensors[s]["threshold"])

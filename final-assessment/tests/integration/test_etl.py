@@ -1,7 +1,6 @@
 """Интеграционный тест конвейера на настоящем PostgreSQL."""
 
 import numpy as np
-import pandas as pd
 import pytest
 
 from src.config import RAW_SIGNALS
@@ -20,10 +19,10 @@ N_ROWS = 600
 def csv_path(tmp_path_factory):
     """Синтетический файл с известными дефектами."""
     frame = generate_dataset(n_sessions=N_SESSIONS, n_rows=N_ROWS, seed=11)
-    frame.loc[50, "pm"] = 999.0                    # значение вне границ
-    frame.loc[120, "stator_winding"] += 40.0       # всплеск температуры
-    frame.loc[200:202, "coolant"] = np.nan         # короткий пропуск
-    frame.loc[700:739, "torque"] = np.nan          # длинный пропуск во второй сессии
+    frame.loc[50, "pm"] = 999.0  # значение вне границ
+    frame.loc[120, "stator_winding"] += 40.0  # всплеск температуры
+    frame.loc[200:202, "coolant"] = np.nan  # короткий пропуск
+    frame.loc[700:739, "torque"] = np.nan  # длинный пропуск во второй сессии
     frame.loc[300, ["motor_speed", "i_d"]] = 1e-200  # исчезающе малые значения
     path = tmp_path_factory.mktemp("data") / "measures.csv"
     frame.to_csv(path, index=False)

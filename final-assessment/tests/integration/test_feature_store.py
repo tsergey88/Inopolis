@@ -8,7 +8,8 @@ from src.db import connect, read_frame
 from src.etl_pipeline import run_pipeline
 from src.feature_store import magnets, offline
 from src.feature_store.online import OnlineFeatureStore, materialize
-from tests.unit.test_feature_store import FakeRedis, both_sources
+from tests.fakes import FakeRedis
+from tests.unit.test_feature_store import both_sources
 
 pytestmark = pytest.mark.integration
 
@@ -44,7 +45,8 @@ def test_backfill_writes_time_grid(store):
     # 1500 отсчетов по полсекунды это 750 секунд: на сетке в 10 секунд 75 точек.
     assert written == {1: 75, 2: 75}
     times = read_frame(
-        conn, "SELECT event_time_s FROM feature_store.thermal_state WHERE entity_id = 'session-1' ORDER BY 1"
+        conn,
+        "SELECT event_time_s FROM feature_store.thermal_state WHERE entity_id = 'session-1' ORDER BY 1",
     )["event_time_s"]
     assert list(times[:3]) == [0.0, 10.0, 20.0]
 
@@ -62,7 +64,8 @@ def test_backfill_is_repeatable(store):
 def test_store_features_match_features_layer(store):
     conn, _ = store
     stored = read_frame(
-        conn, "SELECT * FROM feature_store.thermal_state WHERE entity_id = 'session-2' ORDER BY event_time_s"
+        conn,
+        "SELECT * FROM feature_store.thermal_state WHERE entity_id = 'session-2' ORDER BY event_time_s",
     )
     layer = read_frame(
         conn, "SELECT * FROM features.motor_features WHERE profile_id = 2 ORDER BY step"
@@ -77,10 +80,12 @@ def test_sql_window_features(store):
     """Оконные признаки из SQL совпадают с расчетом в pandas."""
     conn, _ = store
     stored = read_frame(
-        conn, "SELECT * FROM feature_store.thermal_state WHERE entity_id = 'session-1' ORDER BY event_time_s"
+        conn,
+        "SELECT * FROM feature_store.thermal_state WHERE entity_id = 'session-1' ORDER BY event_time_s",
     )
     layer = read_frame(
-        conn, "SELECT t_s, mech_power_kw, stator_winding FROM features.motor_features WHERE profile_id = 1 ORDER BY step"
+        conn,
+        "SELECT t_s, mech_power_kw, stator_winding FROM features.motor_features WHERE profile_id = 1 ORDER BY step",
     )
 
     at = 600.0
@@ -104,11 +109,15 @@ def test_margins_from_insulation_limit_and_magnet_catalogs(store):
         "JOIN features.motor_features f ON f.profile_id = 1 AND f.t_s = s.event_time_s "
         "WHERE s.entity_id = 'session-1' AND s.event_time_s = 300",
     ).iloc[0]
-    series = read_frame(conn, "SELECT * FROM feature_store.magnet_series WHERE series = 'H'").iloc[0]
+    series = read_frame(conn, "SELECT * FROM feature_store.magnet_series WHERE series = 'H'").iloc[
+        0
+    ]
 
     assert row["winding_margin_c"] == pytest.approx(155.0 - row["stator_winding"])
     assert row["magnet_margin_c"] == pytest.approx(series["tmax_c"] - row["pm"])
-    assert row["remanence_loss_pct"] == pytest.approx(-series["alpha_br_pct_per_c"] * (row["pm"] - 20))
+    assert row["remanence_loss_pct"] == pytest.approx(
+        -series["alpha_br_pct_per_c"] * (row["pm"] - 20)
+    )
 
     try:
         offline.backfill(conn, profiles=[1], insulation_limit=180.0)
@@ -132,18 +141,18 @@ def test_unknown_magnet_series_is_an_error(store):
     conn.rollback()
 
 
-def test_observed_rotor_max_uses_train_sessions(store, monkeypatch, tmp_path):
+def test_observed_rotor_max_uses_train_sessions(store, tmp_path):
     from src.feature_store import materialize
 
     conn, _ = store
-    sessions = read_frame(conn, "SELECT profile_id, pm_max FROM enriched.sessions ORDER BY profile_id")
+    sessions = read_frame(
+        conn, "SELECT profile_id, pm_max FROM enriched.sessions ORDER BY profile_id"
+    )
     split = tmp_path / "split.json"
     split.write_text('{"train": [1], "test": [2]}', encoding="utf-8")
 
-    monkeypatch.setattr(materialize, "SPLIT_PATH", tmp_path / "missing.json")
-    everything = materialize.observed_rotor_max(conn)
-    monkeypatch.setattr(materialize, "SPLIT_PATH", split)
-    train_only = materialize.observed_rotor_max(conn)
+    everything = materialize.observed_rotor_max(conn, tmp_path / "missing.json")
+    train_only = materialize.observed_rotor_max(conn, split)
 
     assert everything == pytest.approx(sessions["pm_max"].max())
     assert train_only == pytest.approx(sessions.loc[sessions["profile_id"] == 1, "pm_max"].iloc[0])
@@ -151,13 +160,21 @@ def test_observed_rotor_max_uses_train_sessions(store, monkeypatch, tmp_path):
 
 def test_magnet_tables_filled(store):
     conn, _ = store
-    grades = read_frame(conn, "SELECT source, count(*) AS n FROM feature_store.magnet_grades GROUP BY source")
+    grades = read_frame(
+        conn, "SELECT source, count(*) AS n FROM feature_store.magnet_grades GROUP BY source"
+    )
     series = read_frame(conn, "SELECT series, sources FROM feature_store.magnet_series")
 
     assert dict(zip(grades["source"], grades["n"])) == {"VAC": 7, "E-Magnets UK": 7}
     # Во фрагменте VAC нет марок класса EH, остальные классы есть в обоих источниках.
     assert dict(zip(series["series"], series["sources"])) == {
-        "N": 2, "M": 2, "H": 2, "SH": 2, "UH": 2, "EH": 1, "AH": 2,
+        "N": 2,
+        "M": 2,
+        "H": 2,
+        "SH": 2,
+        "UH": 2,
+        "EH": 1,
+        "AH": 2,
     }
 
 
@@ -188,7 +205,9 @@ def test_training_frame_defaults_to_model_features(store):
 def test_training_frame(store):
     conn, _ = store
 
-    frame = offline.get_training_frame(conn, ["session-1", "session-2"], ["coolant", "load_avg_300s"])
+    frame = offline.get_training_frame(
+        conn, ["session-1", "session-2"], ["coolant", "load_avg_300s"]
+    )
 
     assert list(frame.columns) == ["entity_id", "event_time_s", "coolant", "load_avg_300s"]
     assert len(frame) == 150

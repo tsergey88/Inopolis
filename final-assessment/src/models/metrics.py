@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+from typing import Sequence
+
 import numpy as np
 import pandas as pd
+from numpy.typing import ArrayLike
 
 
-def regression_metrics(y_true, y_pred) -> dict[str, float]:
+def regression_metrics(y_true: ArrayLike, y_pred: ArrayLike) -> dict[str, float]:
     """Основные метрики регрессии, все ошибки в градусах.
 
     mae  - средняя абсолютная ошибка
@@ -31,7 +34,7 @@ def regression_metrics(y_true, y_pred) -> dict[str, float]:
     }
 
 
-def metrics_by_session(profile_id, y_true, y_pred) -> pd.DataFrame:
+def metrics_by_session(profile_id: ArrayLike, y_true: ArrayLike, y_pred: ArrayLike) -> pd.DataFrame:
     """Метрики отдельно по каждой сессии записи.
 
     Сессия это независимая единица наблюдения, поэтому статистические
@@ -48,7 +51,7 @@ def metrics_by_session(profile_id, y_true, y_pred) -> pd.DataFrame:
     return pd.DataFrame(rows).set_index("profile_id")
 
 
-def metrics_by_range(y_true, y_pred, edges) -> pd.DataFrame:
+def metrics_by_range(y_true: ArrayLike, y_pred: ArrayLike, edges: Sequence[float]) -> pd.DataFrame:
     """Метрики по диапазонам истинной температуры."""
     y_true = np.asarray(y_true, dtype=float)
     y_pred = np.asarray(y_pred, dtype=float)

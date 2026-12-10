@@ -5,7 +5,6 @@ CSV ?= data/raw/measures_v2.csv
 
 .PHONY: up down demo wheels frontend-build docs download etl features train test test-unit ddl
 
-# Запустить сервисы
 up:
 	docker compose up -d --wait
 
@@ -27,7 +26,6 @@ wheels:
 frontend-build:
 	cd frontend && npm ci --no-audit --no-fund && npm run build
 
-# Остановить сервисы
 down:
 	docker compose down
 
@@ -58,7 +56,6 @@ train:
 test:
 	$(PYTHON) -m pytest --cov --cov-report=term-missing
 
-# Только unit-тесты
 test-unit:
 	$(PYTHON) -m pytest tests/unit
 
