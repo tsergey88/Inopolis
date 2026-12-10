@@ -114,7 +114,7 @@ def main() -> None:
             )
         )
 
-    # Обратная связь: мониторинг дает сигнал к переобучению (план). Линия идет в обход
+    # Обратная связь: мониторинг дает сигнал к переобучению. Линия идет в обход
     # остальных блоков по правому краю.
     right = 18.0
     start, end = anchor("monitor", "r"), anchor("train", "r")
@@ -124,7 +124,7 @@ def main() -> None:
         FancyArrowPatch((right, end[1]), end, arrowstyle="-|>", mutation_scale=13,
                         linewidth=1.2, color=MUTED, linestyle="--", zorder=1, shrinkA=0, shrinkB=2)
     )
-    ax.text(16.0, 8.22, "сигнал к переобучению", fontsize=9, color=MUTED, ha="center", va="bottom")
+    ax.text(16.0, 8.22, "сигнал к переобучению (план)", fontsize=9, color=MUTED, ha="center", va="bottom")
 
     for i, (kind, label) in enumerate(LEGEND):
         fill, edge = KINDS[kind]
