@@ -160,6 +160,7 @@ def evaluate_detection(
     window_s: float = 600.0,
     lead_s: float = 60.0,
     tau_s: float = RESIDUAL_TAU_S,
+    range_limits: tuple[float, float] | None = None,
 ) -> list[dict]:
     """Проверяет обнаружение неисправностей на одной сессии.
 
@@ -168,6 +169,10 @@ def evaluate_detection(
     faults, внесенной через lead_s секунд после начала окна.
 
     faults: пары (вид неисправности, величина).
+    range_limits: если заданы границы (нижняя, верхняя), вместо сравнения
+    с прогнозом применяется проверка диапазона, как в блоке управления:
+    срабатывание, когда показание выходит за границы. predicted и threshold
+    при этом не используются. Так считается базовый вариант для сравнения.
     Возвращает по одной записи на окно и вариант: вид "clean" для исправного
     датчика, признак срабатывания и задержку обнаружения в секундах.
     """
@@ -176,13 +181,19 @@ def evaluate_detection(
     t_s = np.asarray(t_s, dtype=float)
     index = np.floor((t_s - t_s[0]) / window_s).astype(int)
 
+    def alarms(values: np.ndarray, time: np.ndarray, mask: np.ndarray) -> np.ndarray:
+        if range_limits is not None:
+            low, high = range_limits
+            return (values < low) | (values > high)
+        return detect(values, predicted[mask], time, threshold, tau_s)
+
     records: list[dict] = []
     for window in np.unique(index):
         mask = index == window
         time = t_s[mask]
         if time[-1] - time[0] < 0.9 * window_s:
             continue
-        clean = detect(measured[mask], predicted[mask], time, threshold, tau_s)
+        clean = alarms(measured[mask], time, mask)
         records.append(
             {"window": int(window), "kind": "clean", "magnitude": 0.0,
              "alarm": bool(clean.any()), "delay_s": np.nan}
@@ -190,7 +201,7 @@ def evaluate_detection(
         start = time[0] + lead_s
         for kind, magnitude in faults:
             faulty = inject_fault(measured[mask], time, kind, start, magnitude)
-            alarm = detect(faulty, predicted[mask], time, threshold, tau_s) & (time >= start)
+            alarm = alarms(faulty, time, mask) & (time >= start)
             delay = float(time[alarm][0] - start) if alarm.any() else np.nan
             records.append(
                 {"window": int(window), "kind": kind, "magnitude": float(magnitude),

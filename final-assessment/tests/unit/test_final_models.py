@@ -283,3 +283,24 @@ def test_evaluate_detection_counts_windows_and_faults():
     # Дрейф 5 градусов в минуту пересекает порог 3 градуса примерно через 36 секунд
     # плюс запаздывание сглаживания.
     assert 30.0 < drift["delay_s"].mean() < 90.0
+
+
+def test_evaluate_detection_with_range_check():
+    """Проверка диапазона находит только выход за границы, а уход внутри диапазона пропускает."""
+    t_s = np.arange(0, 1200, 0.5)
+    measured = 60.0 + 10.0 * np.sin(t_s / 300.0)
+
+    records = pd.DataFrame(
+        evaluate_detection(
+            measured, measured, t_s, threshold=0.0,
+            faults=[("offset", 15.0), ("offset", 200.0), ("stuck", 0.0)],
+            window_s=600.0, lead_s=60.0, range_limits=(-50.0, 250.0),
+        )
+    )
+
+    assert len(records) == 8
+    assert not records[records["kind"] == "clean"]["alarm"].any()
+    by_size = records[records["kind"] == "offset"].groupby("magnitude")["alarm"].mean()
+    assert by_size[15.0] == 0.0
+    assert by_size[200.0] == 1.0
+    assert not records[records["kind"] == "stuck"]["alarm"].any()
