@@ -143,3 +143,42 @@ def test_stream_end_to_end(test_database, kafka, redis_client):
     assert found
 
     redis_client.delete(f"vehicle_state:{vehicle_id}")
+
+
+def test_producer_sends_session_from_database(test_database, kafka, tmp_path):
+    """Producer берет сессию из слоя enriched в PostgreSQL и доставляет ее в Kafka целиком."""
+    from src.data.synthetic import generate_dataset
+    from src.etl_pipeline import run_pipeline
+    from streaming.simulator import load_session
+
+    confluent_kafka, bootstrap, topics = kafka
+    path = tmp_path / "measures.csv"
+    generate_dataset(n_sessions=2, n_rows=400, seed=31).to_csv(path, index=False)
+    with connect() as conn:
+        run_pipeline(conn, path)
+        frame = load_session(conn, 2)
+        with pytest.raises(ValueError, match="не найдена"):
+            load_session(conn, 999)
+
+    vehicle_id = f"db-{uuid.uuid4().hex[:8]}"
+    messages = list(to_messages(frame, vehicle_id, session_id="db"))
+    stats = replay(TelemetryProducer.connect(bootstrap, **topics), messages, speed=0)
+
+    assert len(frame) == 400
+    assert stats.sent == stats.delivered == 400
+    assert stats.dead_letter == 0
+
+    consumer = confluent_kafka.Consumer(consumer_config(bootstrap, f"db-check-{uuid.uuid4().hex[:8]}"))
+    consumer.subscribe([topics["telemetry_topic"]])
+    received = []
+    deadline = time.monotonic() + 60
+    try:
+        while len(received) < 400 and time.monotonic() < deadline:
+            for message in consumer.consume(500, 1.0):
+                if message.error() is None and message.key() == vehicle_id.encode():
+                    received.append(json.loads(message.value()))
+    finally:
+        consumer.close()
+
+    assert [item["t_s"] for item in received] == list(frame["t_s"])
+    assert received[0]["stator_winding"] == pytest.approx(frame["stator_winding"].iloc[0], abs=1e-3)
